@@ -1,0 +1,53 @@
+{
+  "ok": true,
+  "servers": [
+    {
+      "id": "premium-cinejoy-199993140",
+      "label": "Sirius",
+      "quality": "4K ULTRA HD",
+      "source_url": "p0tnqFb4anVFkLxQxyxIYyKEFafQqCJiPH7o0auhfOkDCZRDezJc5_RHBkLPU7XP5ZRBQXJpPZa8Rsq5k3CiU37RJSsPMV6ZJhs-WEU1t9chcMhUFLuAtde1gWwjmRqEeRTVYngXNbbhoAvkm_kaZ9mSUK1Z2y19s1qGyGNXzvP7FE9hRjXKBjCZ7mJ21uiYN7CtPlQ1hB7rF1k54x9drRWYU_LJSZ04yYIkWyTmrGsLsC51c0p-DNaoYTNqYv4m9591b_QZXAKhVijTdmh_L_5oqWqEoqeN-gZMOIBSebkUurampyKizpDD-YKT15pKaOmMACXg-WL8-qsh8ykHCuHcg2O9TaHliMDs2YTT-oZw6YxW0N1vjjXO63ljijsdtQko7y2nMXipxwN1wyygy62l-YiTnlmb1Kn-6-4Hz5AwnV-zn9LBiMESGdj21Nk89Z9EpB8YiDg78oDui38"
+    },
+    {
+      "id": "premium-movieland-61660737",
+      "label": "Aldebaran",
+      "quality": "FULL HD",
+      "source_url": "z_97Xv-kArFspsY_Cog7m6nwn9rozdFVjX_lrkf6AxnTrKoxYxJK6032v4Y2nCyjDTspKziTFSeYErHnS_2d36BdgOr0OJlWSNrcgsC2OrEv6gwOfujHWxFNRdZznjIMtU0tlY0FNJ1X75B3lT6wFDqZIkLnokDXx1RV__c3d2yXzBxH8S-Y5fxu5DVK0_YqAWWKIRG36kJyFjumAf692k_AXXMVPyXrWFyzyE1t4tmR1u0e-pGwRcHUA-JqKHz_chBgTC-vR6xzqvm_QIGGewo1ni3Edg3iPOHm8KHrbDlXfPtkhMdq2wXXyDonWSgzN6Ix51QDnqBjhjeJz94VyurSd2cMk1ZqPpIxKxIj3hCgilkNzlE0ImMJ6bMGbOXJkWAArb2RUKECXKz85aR6qIRHG-rkwaFJlokfI_BwaFHw9YErJ91LtaY5cJIuIzZFxQSayaM1D-ux_r87yw"
+    },
+    {
+      "id": "premium-vidsrc-267166789",
+      "label": "Vega",
+      "quality": "FULL HD",
+      "source_url": "KD71a59T85lJM3vCung4rqQVW4yUCSwOa6y6GKW-7ssZuCXnwcUIYLvt9ExznAT3ivUJoNLPFNLLaRHCKWm2gnCk4xDx03DxTfvqETOiVaQXPZieRMNxIFgKVZgW6KHUqGxfYnVMwCVXNeN_doC63QTuFvTDbe9BGwIp1aSsaQb1o8LNFOykfVv74U2IYBgnVPY5zm9NRnu74wY4N_Bg1KIcQsfdPhFc1ykyG6XLHnflzfDOFmHfxjZHwOnJS0bLNG64CUzggm433Y9n9xIJykLY20hQJ_xvKeDfd8L1tdqCnpaca1l-PZCIntx-wUCnAhGiOjJnDm-k0EWpKERd1qT0neJpWgF7d8wRnf2xAj51doKLCpKS5NsX-YPZTHRBLxiKutcUC-qQXR7BLmnOOdvBgwYrABloZsjdYmzsh7UZ0waNaeIy3Hs6YM6hmG2z3JQ9rxGHH_pmy0Iejww"
+    },
+    {
+      "id": "premium-7movies-263405874",
+      "label": "Regulus",
+      "quality": "FULL HD",
+      "source_url": "dQKAS-Qgl03eDIj_hQYT8s0A2tL8Q2iPk54pMJL4OiO9jcoxZg5OJz9cZp98zWVIj1A_fukyr8CCqZHlTlbLRZEveqK5nig3bsRls9HXO6AkMHWywseVKPMwM7Imvm6CCi8-qhXl0mDLwzRaI5nABUqyLF0oSMKxJrylAuo7GppN6r_2XBC7AKT5OG6W-s5MP-6zExIhkfwIWardWM0zlsZPV9xTjpeEVBNPihkUhwvSIftnHVMK5NUbWK72ytnJOBKdPzVUww5zJRF-WuycxAy_YK2xuU50apEmi7wEGs9iEB1RxNADAZlkQVnvvmfAorTeUvTvOFmTDCN99VmHHgnuUH5fNtfv6Th3UKhPXRsSzoKbxgVv9LvwG2LSTQlwi0VLDtuNfnp9nGm-HzBsTcbKeL_N41K1FVXf2rEUao-iEGP8rH_-kg5O72bWksm_AcRQRom5eMlu3L0jiCA"
+    },
+    {
+      "id": "premium-wmovies-135912280",
+      "label": "Wezen",
+      "quality": "SD",
+      "source_url": "YAAb6zoqc7kMQXY-mUjnJx8TH7mlD-DR6lxGl1buVSBA7g5TO00NgJ8klmQp5H92wjPlT-W13kdeVipw1zhqFd3gdy5OI2WBOyL-Il09-iPNHmgPET53z0w508yYNwBpx8NMScDsvPT5UuSeVoq8B7rala-xABVBc0_TIwevQX0UR5hH_4x9Qbdqa1U9JXCeB9p-htZYXiwIUdVylz1kQKyT3y61KE0l5c50Y99Nxsj9sSe9ny0fHgPAyG2IAS9nppPefj3wEEHB7IFQ8F-Wh0aZayr3UDRS_pM3Pdd9kZ01vhLhJp8q9EHzdtvodS6-wJ_xSaP9vqEQdEyAnTDLkbeXLMfL2WR9bdHJpTB6T0D-c_lQd1qkaFwBrIWKUjY_U0dyl-C1NRhM6WA2CZ1Uts0utHWfXKvPBNa8VS-GgUB_e_d29nxpeADLYz3mJOs8aihxsry8t7pZdT-79fY"
+    },
+    {
+      "id": "premium-m4uhd-228831299",
+      "label": "Mira",
+      "quality": "HD",
+      "source_url": "YEGOteyYaJ5S_zwshHPAO-zj1LqAZwGdUGz_uk496iRmW9iNpxTZNbXggYnaA3vcO4-nUPYfoOAYVKEM4g7Q1mZSy8-4SNoUOM5g9TNKx5hS3sJqW3XkC3PCnjBQInY6jwS507YVFhqqagtMiOpqApEyi21l3RWSryGbIut1WJoervMbPGpc19vRB94PTEJ0mgrnpFZyRQxPEEMcBCYRiq50ppkk1f1Hrq4W_pi_M7ilQRpt_13APCCZw3C3Jt29YPna0rM2tioYwsWhRncG0yn6iCliC_emnmyQqyZ8KX_UCThwMySPDt1-ULdiaszgycEZlnTSFkp7HIWFAIEfvkODCC70U-ArnkHYjiAvRnHcVaicfkeNEuwHEKUl3GUv3PgMpfiy-ZpVxKDlckJNPB6ijPl6ybm6RDauxSIuhVqm7O03UL4Gjnl7bHbAjufgQVVvQuGi9k_USr_GeiE"
+    },
+    {
+      "id": "premium-cinesirius-241958969",
+      "label": "Tarazed",
+      "quality": "FULL HD",
+      "source_url": "4TBnaA8FD4oLQfIMEGJ_PlzPALzsUVOX-u72dlB1DdpZuRVMnfiMEbnDzcW0VpOvEZns0khnjuJCsGW6yR9j2KorVESy6sH3dfGJN9XFi2bg-thu3TwztW4mJ1fSlubXyt-l81jXMaOa7idNH24H9446j1mTcqFjAtoEIkR3RWFXcr_TFlFpyo4E64TNopgNtCEcCDPYrbLCIZQrD4vKJUak1Hk-FZYSpjadplP1XPVF4qfiooDxOkMge8jxO-MoHqHGLvvohjlNyPu1yB_cvndyzToJaYOOOeHvWoVmLmST_CEuQbEh71VFYXiivaytUs9qBP-IkgoPrJz3uCCblsX05ZkzefQ3F02GDeOmBGtnaqkj100U8Ac2e44efHyfAHaSiJXEy3fAgAl0wXosB02AJ74GgsFEeuJr1PVWdhYNF24GvPqoPsngCa3dzW99l68UIiYJYgV7sic3DO4"
+    },
+    {
+      "id": "premium-nepu-151766326",
+      "label": "Nashira",
+      "quality": "FULL HD",
+      "source_url": "FfwLg5_v1MqqolwfLnSoK1LKHOUvAtai_-gzlf2MXmd-FtKtQb3QfCCU8Fl6H6RMg3kKH04ssOkcZAhPgXgbjdAlos8rfYx-vzqObAJqZ7V3NXeeaaqznbOM3D6oiqPkxVFwixR1G4FJb5zwbVr_3k1xLNkLU1IsnAuYq628-ZWswL5z6MZZXG1Xfv0rFXh6YHN9QrvL2FeY6l-SasDjOG9f30WOmIynSd6XKgJTCjZAu0auyAAOpOSQmjExHAYHowJDq97R12t1HCzo8Lj6QLsuc_TJBlc_wsNeQCyP2y0theCIl5OxYmBCVa0rJlcoHpiHJzg0jA43uQfuEazheEN6uFOFZQyJXE0p2A_HlFjDaLiwtTH_0Pnhze1GoitGvE7pCU4IlJ2iTJL0qAmaUrSu0H37own-Ofo-hlj4BzfP3fTHxxXpAfVvQ5-ksNNqOfXTKnt7V6uvVL94QKE"
+    }
+  ]
+}

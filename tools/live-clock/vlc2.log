@@ -1,0 +1,122 @@
+Warning: option --volume no longer exists.
+Warning: option --volume no longer exists.
+[03afff08] [http] lua interface: Lua HTTP interface
+[03b225a8] dummy interface: using the dummy interface module...
+[03b45ba0] adaptive demux: Changing stream format Unknown -> MP4
+[03b469e0] mp4 demux warning: elst box found
+[03b469e0] mp4 demux warning: no chunk defined
+[03b469e0] mp4 demux warning: STTS table of 0 entries
+[03b469e0] mp4 demux: Fragment sequence discontinuity detected 1 != 0
+[03b45ba0] adaptive demux: Changing stream format Unknown -> MP4
+[03b45ea0] mp4 demux warning: elst box found
+[03b45ea0] mp4 demux warning: no chunk defined
+[03b45ea0] mp4 demux warning: STTS table of 0 entries
+[03b45ea0] mp4 demux: Fragment sequence discontinuity detected 1 != 0
+[05115d08] faad decoder warning: decoded zero sample
+[03b45ba0] adaptive demux: Ending demuxer stream. [needrestart]
+[051189c0] mp4 stream warning: unknown box type clli (incompletely loaded)
+[051189c0] mp4 stream warning: unknown box type mdcv (incompletely loaded)
+[050cf828] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[050f9d18] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[050f9d18] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 051f2640] get_buffer() failed
+[h264 @ 051f2640] thread_get_buffer() failed
+[h264 @ 051f2640] no frame!
+[076282b0] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0523bc40] get_buffer() failed
+[h264 @ 0523bc40] thread_get_buffer() failed
+[h264 @ 0523bc40] no frame!
+[05107fb0] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0523bf80] get_buffer() failed
+[h264 @ 0523bf80] thread_get_buffer() failed
+[h264 @ 0523bf80] no frame!
+[05108290] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0767ac00] get_buffer() failed
+[h264 @ 0767ac00] thread_get_buffer() failed
+[h264 @ 0767ac00] no frame!
+[05136550] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 07769a00] get_buffer() failed
+[h264 @ 07769a00] thread_get_buffer() failed
+[h264 @ 07769a00] no frame!
+[050cf828] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 07769d40] get_buffer() failed
+[h264 @ 07769d40] thread_get_buffer() failed
+[h264 @ 07769d40] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 051f2640] get_buffer() failed
+[h264 @ 051f2640] thread_get_buffer() failed
+[h264 @ 051f2640] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0523bc40] get_buffer() failed
+[h264 @ 0523bc40] thread_get_buffer() failed
+[h264 @ 0523bc40] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0523bf80] get_buffer() failed
+[h264 @ 0523bf80] thread_get_buffer() failed
+[h264 @ 0523bf80] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0767ac00] get_buffer() failed
+[h264 @ 0767ac00] thread_get_buffer() failed
+[h264 @ 0767ac00] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 07769a00] get_buffer() failed
+[h264 @ 07769a00] thread_get_buffer() failed
+[h264 @ 07769a00] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 07769d40] get_buffer() failed
+[h264 @ 07769d40] thread_get_buffer() failed
+[h264 @ 07769d40] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 051f2640] get_buffer() failed
+[h264 @ 051f2640] thread_get_buffer() failed
+[h264 @ 051f2640] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0523bc40] get_buffer() failed
+[h264 @ 0523bc40] thread_get_buffer() failed
+[h264 @ 0523bc40] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0523bf80] get_buffer() failed
+[h264 @ 0523bf80] thread_get_buffer() failed
+[h264 @ 0523bf80] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0767ac00] get_buffer() failed
+[h264 @ 0767ac00] thread_get_buffer() failed
+[h264 @ 0767ac00] no frame!
+[051d2778] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 07769a00] get_buffer() failed
+[h264 @ 07769a00] thread_get_buffer() failed
+[h264 @ 07769a00] no frame!
+[07ba1bb8] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 07769d40] get_buffer() failed
+[h264 @ 07769d40] thread_get_buffer() failed
+[h264 @ 07769d40] no frame!
+[07ba1bb8] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 051f2640] get_buffer() failed
+[h264 @ 051f2640] thread_get_buffer() failed
+[h264 @ 051f2640] no frame!
+[07ba1bb8] main video output error: video output creation failed
+[07571c20] main decoder error: failed to create video output
+[h264 @ 0523bc40] get_buffer() failed
+[h264 @ 0523bc40] thread_get_buffer() failed
+[h264 @ 0523bc40] no frame!

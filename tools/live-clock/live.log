@@ -1,0 +1,41 @@
+serving https://9199c425.uda7w02y.workers.dev/uhRWG3cxeeq26x1a_YEpL7...
+at http://127.0.0.1:18088/master.m3u8
+sampling for 50s of wall time
+PL    master 5870 bytes
+  wall    2.1s  vlc      0.0s  pics     0  playing
+PL    playlist 900209 bytes
+SEG   #  1     788 B  tfdt=no-tfdt
+SEG   #  2    2081 B  tfdt=0.000s
+SEG   #  3   26811 B  tfdt=2.139s
+  wall    4.4s  vlc      0.0s  pics     0  playing
+PL    playlist 921726 bytes
+SEG   #  4     895 B  tfdt=no-tfdt
+  wall    6.8s  vlc      0.0s  pics     0  playing
+SEG   #  5  347998 B  tfdt=0.000s
+  wall    9.2s  vlc      0.0s  pics     0  playing
+  wall   11.6s  vlc      0.0s  pics     0  playing
+PL    playlist 924626 bytes
+SEG   #  6    1029 B  tfdt=no-tfdt
+  wall   14.0s  vlc      0.0s  pics     0  playing
+  wall   16.3s  vlc      0.0s  pics     0  playing
+  wall   18.6s  vlc      0.0s  pics     0  playing
+  wall   21.0s  vlc      0.0s  pics     0  playing
+  wall   23.3s  vlc      0.0s  pics     0  playing
+  wall   25.7s  vlc      0.0s  pics     0  playing
+  wall   28.0s  vlc      0.0s  pics     0  playing
+  wall   30.4s  vlc      0.0s  pics     0  playing
+  wall   32.8s  vlc      0.0s  pics     0  playing
+  wall   35.1s  vlc      0.0s  pics     0  playing
+SEG   #  7 5943281 B  tfdt=0.569s
+SEG   #  8   65560 B  tfdt=4.267s
+SEG   #  9   64679 B  tfdt=6.406s
+  wall   37.5s  vlc      0.0s  pics     0  playing
+  wall   39.8s  vlc      3.0s  pics     0  playing
+  wall   42.1s  vlc      3.0s  pics     0  playing
+  wall   44.4s  vlc      3.0s  pics     0  playing
+  wall   46.8s  vlc      3.0s  pics     0  playing
+  wall   49.1s  vlc      3.0s  pics     0  playing
+
+no frame was displayed — nothing to anchor on
+
+wrote clock2.csv
