@@ -575,11 +575,18 @@ The site's player is a cross-origin iframe, so nothing in the app can see or tou
 frame — the only place the video's own touches are visible. It installs only on a provider host,
 so the site's browse pages never get player controls and never report a stream.
 
-**Lock and orientation.** Two buttons, top right, sized and faded like the player's own: a
-padlock (outline → filled) and a rotation icon (a phone between two arrows; locked, the arrows
-stay and a padlock replaces the phone). The lock is drawn *inside* the frame over a transparent
-blocker, so the player's own controls stop receiving touches while it is up, and the video keeps
-playing underneath. Back releases it: the frame reports the lock to `PlayerBridge`, native
+**Lock and orientation.** Two buttons, top right: a padlock (outline → filled) and a rotation
+icon (a phone between two arrows; locked, the arrows stay and a padlock replaces the phone).
+They are not an overlay. The layer inserts them into the player's own `.pl-top-actions` as
+`<button class="pl-icon-btn">`, the exact class its picture-in-picture and quality buttons use:
+the player's hit area, its icon size, its hover state, and its fade come with the class, so the
+two cannot drift out of place or outlive the chrome. A `MutationObserver` puts them back if the
+player rebuilds its bar, and if a run finds them already attached it does nothing.
+
+Locking puts one class on the player root: `.mv-locked` pins the chrome visible above
+everything, makes the stage and the chrome inert, and re-enables only the padlock. There is no
+transparent sheet to stack against, so the video stays visible underneath while its controls
+stop taking touches. Back releases it: the frame reports the lock to `PlayerBridge`, native
 remembers it, and back broadcasts `__mv_unlocked` instead of navigating — a lock that back could
 not open would be a trap. The rotation button locks orientation only: both locks resolve to
 `SCREEN_ORIENTATION_LOCKED`, which freezes the current rotation rather than forcing landscape.
@@ -596,9 +603,11 @@ is brightness (a per-window `screenBrightness` override, floored at 0.03 so the 
 made unreadable; the system value is never modified). The HUD is a vertical bar with the icon
 above and the percentage on the side facing the centre, scaled to the viewport so it is the same
 size relative to the video in fullscreen. Vertical swipes are only taken once they are clearly
-vertical — a mostly horizontal drag is the player's own seek gesture and is left alone. The HUD
-and buttons are re-parented into `document.fullscreenElement` on `fullscreenchange`, because
-that element is a different host than the body.
+vertical — a mostly horizontal drag is the player's own seek gesture and is left alone, and
+neither gesture runs while the player is locked. The HUD is re-parented into
+`document.fullscreenElement` on `fullscreenchange`, because that element is a different host
+than the body; the buttons need no re-parenting, since they are inside the player's chrome and
+the player takes its own chrome fullscreen.
 
 **The mini player.** Back with a stream up leaves the page but not the stream, as in YouTube:
 the page back is going to is loaded in a second WebView underneath, and the playing WebView goes
@@ -649,11 +658,12 @@ pop-out button cannot do this: `document.pictureInPictureEnabled` is `false` in 
 (measured: `pipApi=false`, and the player hides its own button as a result), so the window has to
 be the platform's around the activity.
 
-**Known issue, unfixed.** Navigating back from the floating window (or from the system
-picture-in-picture window) into the player page can leave the controls layer *duplicated*:
-the page shows two lock buttons and two rotation buttons. The layer is its own overlay, so it
-should only ever exist once; the duplication is being tracked on the `control injection`
-branch, which replaces the overlay with buttons inserted into the provider's own control bar.
+**The duplication that motivated the injection.** With the old floating layer, coming back from
+the floating window or from the system picture-in-picture window could show the lock and
+rotation buttons twice. Two separate copies of the layer were possible, each an independent
+fixed overlay that nothing owned. Buttons that live in the player's bar cannot do that: one
+player bar has one set, a re-render moves the same set back, and a hidden source document (the
+one cropped into the floating window) keeps its own set out of sight inside the crop.
 
 **What was verified on the device**, API 35, 1080x2400: player box `375.3x210.5` CSS of `392`
 viewport; back from a watch page landed on the previous page with the stream still playing at

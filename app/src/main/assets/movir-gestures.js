@@ -24,8 +24,9 @@
  * Fullscreen matters here. When a player goes fullscreen, the browser renders only the
  * fullscreen element and its descendants; everything else in the body disappears, which is
  * why a fixed overlay appended to <body> vanished in fullscreen while its listeners kept
- * firing. The HUD, the buttons and the touch blocker are therefore re-parented into
- * document.fullscreenElement whenever that changes.
+ * firing. The HUD is therefore re-parented into document.fullscreenElement whenever that
+ * changes. The buttons do not need it: they live inside the player's own chrome, which is
+ * part of whatever the player puts fullscreen.
  *
  * If the bridge is unavailable (an old WebView), volume falls back to the element and
  * brightness falls back to dimming the video with an overlay.
@@ -38,9 +39,6 @@
   // A swipe is recognised only after this much vertical travel, so taps and horizontal
   // seeks still reach the player untouched.
   var EDGE = 14;
-  // The player's controls stay ~4 s after the last touch and never fade while paused; the
-  // buttons follow the same rule.
-  var HIDE_MS = 4000;
   var TAP_SLOP = 12;
   var MIN_W = 160;
   var MIN_H = 90;
@@ -92,7 +90,8 @@
     controls: null,
     lockBtn: null,
     rotateBtn: null,
-    blocker: null,
+    observer: null,
+    styled: false,
     volHud: null,
     brightHud: null,
     hudTimer: 0,
@@ -157,8 +156,6 @@
   }
 
   function mountAll() {
-    if (state.controls) mount(state.controls);
-    if (state.blocker) mount(state.blocker);
     if (state.volHud) mount(state.volHud);
     if (state.brightHud) mount(state.brightHud);
     if (state.dim) mount(state.dim);
@@ -297,28 +294,11 @@
   /* ---------------------------------------------------------------- buttons */
 
   /*
-   * One button = a 56px hit box with a 24px glyph centred in it, exactly like the player's
-   * own controls. The listeners live on the box, the glyph is pointer-events:none, and a tap
-   * is anything that stays within TAP_SLOP — a finger tap always jitters a few pixels, which
-   * is why an exact "no touchmove at all" test made only the glyph work.
+   * One tap = one action. The element is the player's own button: it already has the 34px
+   * circular hit area, the hover/press state and the icon size. A tap is anything that stays
+   * within TAP_SLOP — a finger tap always jitters a few pixels, which is why an exact "no
+   * touchmove at all" test made only the glyph work.
    */
-  function button(initialSvg) {
-    // No border-radius on the box itself: CSS clips hit-testing to the rounded shape, so a
-    // circular button actually has a circular (smaller) touch area. The box stays a full
-    // square and the round ripple is a separate, pointer-transparent child.
-    var b = make("div",
-      "position:relative;width:56px;height:56px;display:flex;" +
-      "align-items:center;justify-content:center;pointer-events:auto;touch-action:none;" +
-      "-webkit-tap-highlight-color:transparent;");
-    b.innerHTML = initialSvg;
-    var ripple = make("div",
-      "position:absolute;left:8px;top:8px;width:40px;height:40px;border-radius:20px;" +
-      "background:transparent;pointer-events:none;transition:background .15s;");
-    b.insertBefore(ripple, b.firstChild);
-    b.MovirRipple = ripple;
-    return b;
-  }
-
   function bindButton(b, action) {
     var startedAt = 0;
     var startX = 0;
@@ -373,36 +353,113 @@
     });
   }
 
-  function controls() {
-    if (!state.controls) {
-      state.controls = make("div",
-        "position:fixed;top:2px;right:2px;display:flex;align-items:center;gap:0;" +
-        "z-index:2147483647;opacity:0;transition:opacity .2s;");
-      state.rotateBtn = button(rotateSvg(false));
-      state.lockBtn = button(lockSvg(false));
-      state.controls.appendChild(state.rotateBtn);
-      state.controls.appendChild(state.lockBtn);
+  /*
+   * The two buttons are inserted into the player's own chrome, not drawn over it: same
+   * `pl-icon-btn` class its picture-in-picture and quality buttons use, same 34px circular
+   * hit area, same icon size, and inside the container that fades as one piece. Placement,
+   * hit area and the fade are therefore the player's own — the layer has no timer and no
+   * fixed coordinates left to get out of sync.
+   *
+   * The container is looked up rather than assumed: this embed ships `.pl-top-actions` (top
+   * right, next to its own PiP button), with the right-hand control group as the fallback.
+   */
+  function playerRoot() {
+    var root = document.querySelector("main.player");
+    if (root) return root;
+    var v = video();
+    for (var el = v; el && el !== document.body; el = el.parentElement) root = el;
+    return root || document.body;
+  }
+
+  function actionsHost() {
+    var root = playerRoot();
+    return root.querySelector(".pl-top-actions")
+      || root.querySelector(".pl-top")
+      || root.querySelector(".pl-controls-right")
+      || null;
+  }
+
+  function barButton(kind) {
+    var b = document.createElement("button");
+    b.className = "pl-icon-btn";
+    b.type = "button";
+    b.setAttribute("data-mv", kind);
+    b.setAttribute("aria-label", kind === "lock" ? "Lock player" : "Lock rotation");
+    return b;
+  }
+
+  /*
+   * While locked the player's own chrome is raised and pinned visible, and everything in it
+   * except the padlock is made inert. That is the lock: no separate overlay, so there is no
+   * stacking fight with the chrome and nothing to re-mount after the player re-renders.
+   */
+  function playerStyle() {
+    if (state.styled || !document.head) return;
+    var st = document.createElement("style");
+    st.id = "mv-style";
+    st.textContent =
+      ".player.mv-locked .pl-chrome{opacity:1!important;transition:none!important;" +
+      "pointer-events:auto!important;z-index:2147483647!important}"
+      + ".player.mv-locked .pl-stage,.player.mv-locked .pl-chrome>*," +
+      ".player.mv-locked .pl-err,.player.mv-locked .pl-next,.player.mv-locked .pl-toast," +
+      ".player.mv-locked .pl-nextcd{pointer-events:none!important}"
+      + ".player.mv-locked .pl-top-actions,.player.mv-locked [data-mv]{" +
+      "pointer-events:auto!important}"
+      + "[data-mv]{padding:0!important}"
+      + "[data-mv] svg{width:57%!important;height:57%!important;display:block}";
+    document.head.appendChild(st);
+    state.styled = true;
+  }
+
+  function injectControls() {
+    var hostEl = actionsHost();
+    if (!hostEl) return false;
+    playerStyle();
+    if (!state.rotateBtn) {
+      state.rotateBtn = barButton("rotate");
+      state.lockBtn = barButton("lock");
+      bindButton(state.rotateBtn, function () { setOrientationLocked(!state.orientationLocked); });
+      bindButton(state.lockBtn, function () { setLocked(!state.locked); });
     }
-    mount(state.controls);
-    return state.controls;
+    // The player re-renders its chrome on seek, track change and resize; the buttons are
+    // moved back if that happened, and only then.
+    if (state.rotateBtn.parentNode !== hostEl) hostEl.appendChild(state.rotateBtn);
+    if (state.lockBtn.parentNode !== hostEl) hostEl.appendChild(state.lockBtn);
+    paintButtons();
+    return true;
+  }
+
+  /*
+   * The player owns the chrome, so it may rebuild it at any time. Watching its subtree is
+   * cheaper and more reliable than polling whether the buttons are still attached.
+   */
+  function watchChrome() {
+    if (state.observer || !window.MutationObserver) return;
+    var root = playerRoot();
+    if (!root || root === document.body) return;
+    state.observer = new MutationObserver(function () {
+      if (state.pip) return;
+      injectControls();
+    });
+    state.observer.observe(root, { childList: true, subtree: true });
   }
 
   function rotateSvg(locked) {
     var body = locked
       // Locked: the same two arrows, with the phone replaced by a padlock.
-      ? '<path d="' + ROTATE_ARCS + '" fill="none" stroke="#fff" stroke-width="54"/>'
-        + '<path d="' + LOCK_PATH + '" transform="translate(168 194) scale(26)" fill="#fff"/>'
-      : '<path d="' + ROTATE_PATH + '" fill="none" stroke="#fff" stroke-width="54"/>';
-    return '<svg width="24" height="24" viewBox="0 -960 960 960" aria-hidden="true" '
+      ? '<path d="' + ROTATE_ARCS + '" fill="none" stroke="currentColor" stroke-width="54"/>'
+        + '<path d="' + LOCK_PATH + '" transform="translate(168 194) scale(26)" fill="currentColor"/>'
+      : '<path d="' + ROTATE_PATH + '" fill="none" stroke="currentColor" stroke-width="54"/>';
+    return '<svg viewBox="0 -960 960 960" aria-hidden="true" fill="currentColor" '
       + 'style="pointer-events:none;display:block">' + body + "</svg>";
   }
 
   function lockSvg(filled) {
     var body = filled
-      ? '<path d="' + LOCK_PATH + '" fill="#fff"/>'
-      : '<path d="' + LOCK_PATH + '" fill="none" stroke="#fff" stroke-width="1.35" '
+      ? '<path d="' + LOCK_PATH + '" fill="currentColor"/>'
+      : '<path d="' + LOCK_PATH + '" fill="none" stroke="currentColor" stroke-width="1.35" '
         + 'stroke-linejoin="round"/>';
-    return '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" '
+    return '<svg viewBox="0 0 24 24" aria-hidden="true" '
       + 'style="pointer-events:none;display:block">' + body + "</svg>";
   }
 
@@ -418,28 +475,20 @@
       painted.rotate = state.orientationLocked;
       state.rotateBtn.innerHTML = rotateSvg(state.orientationLocked);
     }
-    // Full lock leaves the padlock as the only operable control.
-    state.rotateBtn.style.display = state.locked ? "none" : "flex";
+    // Full lock leaves the padlock as the only operable control; the small window gets
+    // neither, because there every tap opens the system menu.
+    state.rotateBtn.style.display = (state.locked || state.pip) ? "none" : "";
+    state.lockBtn.style.display = state.pip ? "none" : "";
   }
 
   /*
-   * Matches the player's own control bar: visible on touch, still there while paused, fading
-   * HIDE_MS after the last interaction only while the video is actually playing.
+   * The player already fades its chrome after a few idle seconds and keeps it up while
+   * paused; the buttons are part of that chrome now, so this only has to keep them attached
+   * and painted.
    */
-  function scheduleHide() {
-    clearTimeout(state.iconTimer);
-    var v = video();
-    if (v && v.paused) return;
-    state.iconTimer = setTimeout(function () {
-      if (state.controls) state.controls.style.opacity = "0";
-    }, HIDE_MS);
-  }
-
   function showControls() {
     if (state.pip) return;
-    paintButtons();
-    controls().style.opacity = "1";
-    scheduleHide();
+    injectControls();
   }
 
   function watchPlayback() {
@@ -473,12 +522,15 @@
     try {
       var r = state.rotateBtn.getBoundingClientRect();
       var l = state.lockBtn.getBoundingClientRect();
+      var bar = actionsHost();
       b.diag("viewport=" + window.innerWidth + "x" + window.innerHeight
         + " dpr=" + window.devicePixelRatio
+        + " inBar=" + (bar ? (state.lockBtn.parentNode === bar) : false)
         + " rotate=" + Math.round(r.left) + "," + Math.round(r.top) + "," +
         Math.round(r.width) + "x" + Math.round(r.height)
         + " lock=" + Math.round(l.left) + "," + Math.round(l.top) + "," +
         Math.round(l.width) + "x" + Math.round(l.height)
+        + " siblings=" + (state.lockBtn.parentNode ? state.lockBtn.parentNode.children.length : 0)
         + " fullscreen=" + (document.fullscreenElement
           ? document.fullscreenElement.tagName : "none")
         + " pipApi=" + (typeof document.pictureInPictureEnabled === "undefined"
@@ -495,28 +547,12 @@
   }
 
   /*
-   * While locked this view sits over the whole frame and swallows every touch, so no player
-   * control can be woken or operated. The buttons are its siblings with a higher z-index and
-   * stay tappable; a tap anywhere else only brings them back.
+   * The lock itself, as a class on the player: its chrome goes above everything, stays
+   * visible, and all of it except the padlock stops taking touches (see playerStyle()).
    */
-  function blocker() {
-    if (!state.blocker) {
-      var b = make("div",
-        "position:fixed;inset:0;background:transparent;z-index:2147483645;" +
-        "pointer-events:auto;touch-action:none;display:none;");
-      ["touchstart", "touchmove", "touchend", "touchcancel", "mousedown",
-        "mouseup", "click"].forEach(function (type) {
-        b.addEventListener(type, function (e) {
-          e.preventDefault();
-          e.stopPropagation();
-          e.stopImmediatePropagation();
-          if (type === "touchstart" || type === "mousedown") showControls();
-        }, { capture: true, passive: false });
-      });
-      state.blocker = b;
-    }
-    mount(state.blocker);
-    return state.blocker;
+  function applyLock() {
+    var root = playerRoot();
+    if (root && root.classList) root.classList.toggle("mv-locked", !!state.locked);
   }
 
   function setLocked(locked) {
@@ -524,7 +560,7 @@
     if (now - state.lastLock < 400) return;
     state.lastLock = now;
     state.locked = !!locked;
-    blocker().style.display = state.locked ? "block" : "none";
+    applyLock();
     if (state.locked) hideGestureHuds();
     showControls();
     var b = bridge();
@@ -746,23 +782,12 @@
     state.pip = !!on;
     if (state.pip) {
       hideGestureHuds();
-      if (state.blocker) state.blocker.style.display = "none";
-      if (state.controls) {
-        // visibility, not just opacity: a faded box would still swallow taps, and in a 180px
-        // window the two 56px hit areas are most of the video.
-        state.controls.style.opacity = "0";
-        state.controls.style.visibility = "hidden";
-        state.controls.style.pointerEvents = "none";
-      }
+      paintButtons();
       state.gesture = null;
       return;
     }
     paintButtons();
-    if (state.controls) {
-      state.controls.style.visibility = "";
-      state.controls.style.pointerEvents = "";
-    }
-    if (state.locked) blocker().style.display = "block";
+    applyLock();
     showControls();
   }
 
@@ -771,10 +796,8 @@
     if (!state.installed) {
       if (!document.body || !usable(video())) return;
       state.installed = true;
-      controls();
-      showControls();
-      bindButton(state.lockBtn, function () { setLocked(!state.locked); });
-      bindButton(state.rotateBtn, function () { setOrientationLocked(!state.orientationLocked); });
+      injectControls();
+      watchChrome();
       window.addEventListener("touchstart", onDown, { capture: true, passive: true });
       window.addEventListener("touchmove", onMove, { capture: true, passive: false });
       window.addEventListener("touchend", onUp, { capture: true, passive: true });
@@ -782,12 +805,9 @@
     }
     watchPlayback();
     reportPlayer();
-    if (state.pip && state.controls) {
-      // Kept off across re-renders: the small window must never grow the lock buttons back.
-      state.controls.style.opacity = "0";
-      state.controls.style.visibility = "hidden";
-      state.controls.style.pointerEvents = "none";
-    }
+    if (!state.pip) injectControls();
+    // The lock lives on the page, so a reload has to be told about it again.
+    applyLock();
     mountAll();
     if (!state.diagnosed) {
       state.diagnosed = true;
@@ -831,7 +851,7 @@
     if (message !== "__mv_unlocked") return;
     // Native unlocked (back key); do not echo back.
     state.locked = false;
-    if (state.blocker) state.blocker.style.display = "none";
+    applyLock();
     showControls();
   });
 
