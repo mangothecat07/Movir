@@ -24,9 +24,10 @@ import android.widget.TextView;
  * being destroyed and loaded again, which would restart the stream, lose the buffer and drop the
  * position. Cropping touches nothing, so playback is continuous by construction.
  *
- * Drag anywhere to move it, drag the bottom-right corner to resize (the video's own aspect ratio
- * is kept, so it never letterboxes). The two small buttons expand it back to the page or close
- * it; a tap that is not a drag still reaches the video.
+ * Drag anywhere to move it, drag the bottom-left corner to resize (the video's own aspect ratio
+ * is kept, so it never letterboxes; the left corner is the free one, since the window starts
+ * against the right margin). Expand is the top-left button, close the top-right; a tap that is
+ * not a drag still reaches the video.
  */
 class MiniWindow extends FrameLayout {
 
@@ -92,10 +93,12 @@ class MiniWindow extends FrameLayout {
         addView(player, new LayoutParams(Math.max(1, player.getWidth()),
                 Math.max(1, player.getHeight())));
 
+        // Expand sits at the opposite corner from close: the two are a thumb-width apart at
+        // this size, and one of them is destructive.
         TextView expand = chip("\u26F6");
-        LayoutParams expandParams = new LayoutParams(dp(26), dp(26), Gravity.TOP | Gravity.END);
+        LayoutParams expandParams = new LayoutParams(dp(26), dp(26), Gravity.TOP | Gravity.START);
         expandParams.topMargin = dp(4);
-        expandParams.rightMargin = dp(34);
+        expandParams.leftMargin = dp(4);
         expand.setOnClickListener(v -> {
             if (host != null) host.onMiniExpand(this);
         });

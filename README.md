@@ -636,9 +636,11 @@ translation = -rectOrigin * cssToPx * scale
 to the WebView, so the crop stays exact at every window size. Drag anywhere to move it; the
 bottom-*left* corner resizes it, keeping the video's aspect ratio — that is the edge with room
 to travel, since the window hangs on the right margin; the right edge stays put and the window
-grows and shrinks leftwards. The two small buttons expand it
-back to the page (the site's WebView is dropped, the player's is restored full size) or close it
-(the WebView is torn down, so the audio stops). A tap that is not a drag still reaches the video.
+grows and shrinks leftwards. Expand and close are the two corner buttons, kept at opposite
+ends: expand at the top left, close at the top right, because one of them destroys the stream and
+at this size they were a thumb-width apart. Expanding restores the page (the site's WebView is
+dropped, the player's is brought back full size); closing tears the WebView down, so the audio
+stops. A tap that is not a drag still reaches the video.
 
 **One stream at a time.** A player mounting on the page the user is looking at closes the
 floating window, so opening another title replaces the old stream instead of playing both. The
