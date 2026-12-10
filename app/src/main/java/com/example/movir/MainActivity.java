@@ -3,15 +3,20 @@ package com.example.movir;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PictureInPictureParams;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.RectF;
 import android.util.Log;
 import android.graphics.drawable.ColorDrawable;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,13 +25,17 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
+import android.util.Rational;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
+import android.webkit.WebHistoryItem;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -399,10 +408,79 @@ public class MainActivity extends Activity {
                     + "}catch(e){}})();";
 
     private FrameLayout root;
-    private WebView web;
+    private volatile WebView web;
     private View fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
     private long lastToastAt;
+
+    /**
+     * The player's lock state. The lock UI itself lives inside the player frame (see
+     * assets/movir-gestures.js), because that is the only place that can cover the video in
+     * both page and fullscreen; native only needs to know, so the back key can release a
+     * locked player instead of navigating away underneath it.
+     */
+    private volatile boolean screenLocked;
+    /**
+     * The player's own rotation lock. The app always runs as FULL_SENSOR, which is the one
+     * mode that follows the accelerometer even when the system rotation lock is on — that is
+     * how VLC rotates with the phone while the rest of the system stays locked. This flag
+     * freezes the current rotation without touching anything else, and the full lock freezes
+     * it too.
+     */
+    private volatile boolean orientationLocked;
+    /**
+     * Whether one of the pages currently has a player mounted, and how big its video is,
+     * reported by the injected script every 800 ms. Back pops that player into a small
+     * floating window instead of leaving the page while this is true.
+     *
+     * The provider's own pop-out button cannot be used for this: it asks the video element
+     * for picture-in-picture, and inside a WebView document.pictureInPictureEnabled is false
+     * (measured in logcat: "pipApi=false", and the player hides its own button as a result),
+     * so the window has to be the platform's picture-in-picture around this activity.
+     */
+    private volatile boolean playerLoaded;
+    /**
+     * The WebView whose frame reported that player. Both the page that holds the provider
+     * iframe and the frame inside it belong to the same WebView, so this is the surface the
+     * stream lives in — and the only one whose navigation may say the stream is gone. Popping
+     * the player out gives the site a second WebView, and its page loads must not be mistaken
+     * for the player's own page unloading.
+     */
+    private volatile WebView playerLoadedHost;
+    private volatile int playerAspectW;
+    private volatile int playerAspectH;
+    /**
+     * The floating window back leaves on screen, or null. Its WebView is the one the stream is
+     * already playing in — the window only shows part of it, so nothing is reloaded.
+     */
+    private MiniWindow mini;
+    /**
+     * The WebView whose page holds a player, where that player sits inside it (CSS pixels,
+     * relative to the viewport), and the viewport width it was measured against. Reported by
+     * the page that holds the iframe, because a cross-origin frame cannot measure itself.
+     */
+    private volatile WebView playerHost;
+    private volatile RectF playerRect;
+    private volatile float playerInnerW;
+    private volatile float playerInnerH;
+    /**
+     * Pages the site is done with, oldest first. A WebView can only go back within its own
+     * history, and popping the player out replaces the WebView, so the pages behind it are kept
+     * here and reloaded instead. Reloading is safe: the stream is in the other surface.
+     */
+    private final java.util.ArrayDeque<String> olderPages = new java.util.ArrayDeque<>();
+    /** Set just before asking the system for the small window, so onPause leaves the WebView running. */
+    private boolean pipRequested;
+    /** Set while the app is handings off to an external player, so that is not taken for a home press. */
+    private volatile long externalLaunchAt;
+    /** Tracks web.onPause()/onResume() so the two stay balanced across the PiP transition. */
+    private boolean webPaused;
+    /**
+     * Brightness chosen by the left-edge swipe, 0..100. -1 means untouched: the window keeps
+     * following the system slider. Window brightness is a per-window override and disappears
+     * with the activity, so the system value is never modified.
+     */
+    private volatile int gestureBrightness = -1;
 
     /**
      * The first media URL seen since the last reset is the one worth handing to VLC: HLS
@@ -463,6 +541,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        // The site is a portrait page: only the fullscreen player follows the accelerometer.
+        // See applyOrientation().
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
 
         root = new FrameLayout(this);
@@ -475,7 +557,25 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        WebSettings settings = web.getSettings();
+        prepareWeb(web);
+
+        if (savedInstanceState != null) {
+            web.restoreState(savedInstanceState);
+        } else {
+            web.loadUrl(HOME_URL);
+        }
+    }
+
+    /**
+     * Everything a browsing WebView needs. Called for the page the user is reading and, once
+     * back pops a player out, for the fresh WebView that takes its place: the live player keeps
+     * the WebView it was playing in, and the site gets a new one. Sharing this setup is what
+     * makes the two interchangeable.
+     */
+    private void prepareWeb(WebView view) {
+        final WebView host = view;
+
+        WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
@@ -495,14 +595,17 @@ public class MainActivity extends Activity {
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
-        cookies.setAcceptThirdPartyCookies(web, true);
+        cookies.setAcceptThirdPartyCookies(view, true);
 
         // The only two things the page can reach natively. Deliberately narrow: the object is
         // also visible to the player iframes, so it exposes no data, only the action.
-        web.addJavascriptInterface(new VlcBridge(), "MovirVlc");
-        installStreamSniffer();
+        view.addJavascriptInterface(new VlcBridge(), "MovirVlc");
+        // Gestures and the lock live in the player iframe too, for the same reason: it is
+        // cross-origin, so the only code that can see its touches is code injected into it.
+        view.addJavascriptInterface(new PlayerBridge(view), "MovirPlayer");
+        installStreamSniffer(view);
 
-        web.setWebViewClient(new WebViewClient() {
+        view.setWebViewClient(new WebViewClient() {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -554,15 +657,40 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                super.onPageStarted(view, url, icon);
+                // A new document means the frames that reported a player are gone. Without this
+                // the app would keep believing a stream is up after it has been navigated away
+                // from, and treat every page as a player. onPageStarted is main-frame only.
+                // Only the surface the player was reported in: while it floats, the other
+                // WebView navigates constantly and must not clear it.
+                if (view == playerLoadedHost) {
+                    playerLoaded = false;
+                    playerLoadedHost = null;
+                }
+                if (view == playerHost) {
+                    playerHost = null;
+                    playerRect = null;
+                    playerInnerW = 0f;
+                    playerInnerH = 0f;
+                }
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                // A new player page takes over from the floating one: two players would play
+                // over each other, and the page's own player is the one on screen.
+                if (mini != null && view == web && url != null && url.contains("/watch")) {
+                    closeMini();
+                }
                 // Top frame only: this is where the server grid lives. Survives client-side
                 // routing by itself, because the injected interval keeps running.
                 view.evaluateJavascript(INJECT_JS, null);
             }
         });
 
-        web.setWebChromeClient(new WebChromeClient() {
+        view.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onShowCustomView(View view, CustomViewCallback callback) {
                 if (fullscreenView != null) {
@@ -573,9 +701,11 @@ public class MainActivity extends Activity {
                 fullscreenCallback = callback;
                 root.addView(fullscreenView, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                web.setVisibility(View.GONE);
+                host.setVisibility(View.GONE);
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 hideSystemBars();
+                // Fullscreen is the one place the app follows the accelerometer.
+                applyOrientation();
             }
 
             @Override
@@ -595,14 +725,9 @@ public class MainActivity extends Activity {
         });
 
         // Downloads are refused: on a site like this they are almost always drive-by APKs.
-        web.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) ->
+        view.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) ->
                 toast("Download blocked"));
 
-        if (savedInstanceState != null) {
-            web.restoreState(savedInstanceState);
-        } else {
-            web.loadUrl(HOME_URL);
-        }
     }
 
     private static boolean isAllowedTopLevel(String host) {
@@ -631,10 +756,10 @@ public class MainActivity extends Activity {
      * version-gated, so an old WebView simply falls back to the native interception in
      * shouldInterceptRequest rather than crashing.
      */
-    private void installStreamSniffer() {
+    private void installStreamSniffer(WebView surface) {
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                WebViewCompat.addWebMessageListener(web, "MovirSniff",
+                WebViewCompat.addWebMessageListener(surface, "MovirSniff",
                         Collections.singleton("*"),
                         (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
                             if (message.getType() == WebMessageCompat.TYPE_STRING) {
@@ -658,10 +783,20 @@ public class MainActivity extends Activity {
 
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                WebViewCompat.addDocumentStartJavaScript(web, HOOK_JS, Collections.singleton("*"));
+                WebViewCompat.addDocumentStartJavaScript(surface, HOOK_JS,
+                        Collections.singleton("*"));
                 // The kill switch needs the same reach, for the same reason: the player is
                 // in a cross-origin frame, so nothing else can stop its fetches.
-                WebViewCompat.addDocumentStartJavaScript(web, ABORT_JS, Collections.singleton("*"));
+                WebViewCompat.addDocumentStartJavaScript(surface, ABORT_JS,
+                        Collections.singleton("*"));
+                // Gestures and the lock. Same reach, same reason: they have to run inside
+                // the provider frame, next to the <video>, because nothing outside can see
+                // its touches. Kept in an asset so it stays readable and testable.
+                String gestures = loadAsset("movir-gestures.js");
+                if (gestures != null) {
+                    WebViewCompat.addDocumentStartJavaScript(surface, gestures,
+                            Collections.singleton("*"));
+                }
             }
         } catch (Throwable ignored) {
             // Same.
@@ -1124,6 +1259,9 @@ public class MainActivity extends Activity {
     private void launchVlc(String url, String subtitle, int handoff) {
         Intent vlc = vlcIntent(url, subtitle);
         vlc.setPackage("org.videolan.vlc");
+        // Leaving for a handoff is not a home press; without this the player would also pop
+        // out as a window behind VLC.
+        externalLaunchAt = SystemClock.uptimeMillis();
         try {
             startActivity(vlc);
             toast(subtitle != null ? "Opening in VLC with subtitles" : "Opening in VLC");
@@ -1242,6 +1380,244 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * The player's side of the gesture layer. Volume is the phone's media stream (the one
+     * the hardware keys drive); brightness is a per-window override, never the system
+     * setting. The methods are called from a WebView JS thread, so anything touching a View
+     * is posted to the main thread.
+     *
+     * The object is visible to every frame, like MovirVlc. The worst a third-party frame can
+     * do is move the volume, dim the window, or show the lock screen, and back unlocks it;
+     * no data or navigation is exposed.
+     */
+    private final class PlayerBridge {
+
+        /** Which WebView this surface belongs to: the page and the floating player differ. */
+        private final WebView owner;
+
+        PlayerBridge(WebView owner) {
+            this.owner = owner;
+        }
+
+        @JavascriptInterface
+        public int volume() {
+            AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audio == null) return 100;
+            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (max <= 0) return 100;
+            int current = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+            return Math.round(current * 100f / max);
+        }
+
+        @JavascriptInterface
+        public void setVolume(int pct) {
+            AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audio == null) return;
+            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            if (max <= 0) return;
+            int value = Math.round(clampPct(pct) * max / 100f);
+            try {
+                // No FLAG_SHOW_UI: the gesture layer draws its own percentage HUD.
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0);
+            } catch (Throwable ignored) {
+                // A hardware policy (DND, fixed volume) refused it; nothing else to do.
+            }
+        }
+
+        @JavascriptInterface
+        public int brightness() {
+            int override = gestureBrightness;
+            if (override >= 0) return override;
+            try {
+                int raw = Settings.System.getInt(getContentResolver(),
+                        Settings.System.SCREEN_BRIGHTNESS);
+                return clampPct(Math.round(raw * 100f / 255f));
+            } catch (Throwable ignored) {
+                return 100;
+            }
+        }
+
+        @JavascriptInterface
+        public void setBrightness(int pct) {
+            final int value = clampPct(pct);
+            runOnUiThread(() -> {
+                gestureBrightness = value;
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                // Never fully black: 0 would leave the screen unreadable with no gesture
+                // target left to raise it again.
+                lp.screenBrightness = Math.max(0.03f, Math.min(1f, value / 100f));
+                getWindow().setAttributes(lp);
+            });
+        }
+
+        @JavascriptInterface
+        public void setLocked(boolean locked) {
+            runOnUiThread(() -> setScreenLocked(locked));
+        }
+
+        /** The player's rotation button. Freezes orientation; every other control stays live. */
+        @JavascriptInterface
+        public void setOrientationLocked(boolean locked) {
+            runOnUiThread(() -> {
+                orientationLocked = locked;
+                applyOrientation();
+            });
+        }
+
+        /**
+         * Where the player sits in this page, in CSS pixels, with the viewport it was measured
+         * in. Back crops the live WebView to exactly this box; nothing else can know it, since
+         * the player is a cross-origin iframe.
+         */
+        @JavascriptInterface
+        public void setPlayerRect(float x, float y, float width, float height,
+                                  float innerWidth, float innerHeight) {
+            if (width <= 0f || height <= 0f || innerWidth <= 0f) return;
+            if (playerHost != owner || playerRect == null
+                    || Math.abs(playerRect.left - x) > 1f || Math.abs(playerRect.top - y) > 1f
+                    || Math.abs(playerRect.width() - width) > 1f) {
+                Log.i(TAG, "player box " + x + "," + y + " " + width + "x" + height
+                        + " of " + innerWidth + "x" + innerHeight);
+            }
+            playerHost = owner;
+            playerRect = new RectF(x, y, x + width, y + height);
+            playerInnerW = innerWidth;
+            playerInnerH = innerHeight;
+            MiniWindow window = mini;
+            if (window != null && owner == window.player()) {
+                // The floating window's own page re-measured: its crop has to follow.
+                RectF box = new RectF(playerRect);
+                float innerW = innerWidth;
+                float innerH = innerHeight;
+                runOnUiThread(() -> {
+                    if (mini == window) window.update(box, innerW, innerH);
+                });
+            }
+        }
+
+        /** The page no longer holds a player: a route change, or a navigation away. */
+        @JavascriptInterface
+        public void clearPlayerRect() {
+            if (playerHost != owner) return;
+            playerRect = null;
+            playerInnerW = 0f;
+            playerInnerH = 0f;
+        }
+
+        /**
+         * Called by the injected script while a player is mounted, and again with false when
+         * it unmounts. The size is the video's intrinsic size, used to shape the small window.
+         * No UI work: these fields are read on the next back press.
+         */
+        @JavascriptInterface
+        public void setPlayerLoaded(boolean loaded, int width, int height) {
+            Log.i(TAG, "player loaded=" + loaded + " " + width + "x" + height);
+            playerLoaded = loaded;
+            playerLoadedHost = owner;
+            // A player came up on the page the user is looking at. The floating window is then
+            // a second player for the same site, so it is closed: one stream at a time, and the
+            // page's own player is the one on screen. This has to be the frame's report rather
+            // than the route, because the site changes pages client-side and no navigation
+            // callback fires for it.
+            if (loaded && owner == web && mini != null) {
+                runOnUiThread(MainActivity.this::closeMini);
+            }
+            if (loaded && width > 0 && height > 0) {
+                playerAspectW = width;
+                playerAspectH = height;
+            }
+        }
+
+        /**
+         * One line per layout describing where the injected buttons actually are. Kept as a
+         * log rather than removed debug code: the overlays live in a third-party page, so a
+         * geometry change there is the first thing to check when a control misbehaves.
+         */
+        @JavascriptInterface
+        public void diag(String message) {
+            Log.i(TAG, "player overlay " + message);
+        }
+    }
+
+    private static int clampPct(int value) {
+        return value < 0 ? 0 : (value > 100 ? 100 : value);
+    }
+
+    /**
+     * Tracks the lock for the back key. Everything visible is drawn by the injected player
+     * script inside the frame, which also blocks the player's own controls while locked;
+     * unlocking from here (back) is broadcast so that script can drop its blocker.
+     */
+    private void setScreenLocked(boolean locked) {
+        if (locked == screenLocked) return;
+        screenLocked = locked;
+        // The full lock freezes rotation as well; releasing it returns to whatever the
+        // rotation button says (its own lock, or free rotation).
+        applyOrientation();
+        if (!locked) broadcastToFrames("__mv_unlocked");
+    }
+
+    /**
+     * Applies the orientation policy. Free rotation belongs to the fullscreen player only:
+     * there the app runs as FULL_SENSOR, which keeps following the accelerometer and ignores
+     * the system rotation lock (verified against the manifest docs: "The sensor is used even
+     * if the user locked sensor-based rotation"). Everywhere else — the site, the floating
+     * window — the app stays portrait, so turning the phone while browsing does not turn the
+     * page. SCREEN_ORIENTATION_LOCKED freezes at the rotation the display has at that moment,
+     * so the buttons lock whatever the user is currently looking at rather than forcing
+     * landscape.
+     */
+    private void applyOrientation() {
+        int wanted;
+        if (screenLocked || orientationLocked) {
+            wanted = ActivityInfo.SCREEN_ORIENTATION_LOCKED;
+        } else if (fullscreenView != null) {
+            wanted = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
+        } else {
+            wanted = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        }
+        if (getRequestedOrientation() != wanted) {
+            setRequestedOrientation(wanted);
+        }
+    }
+
+    /** Delivers a control message to every direct child frame, which is where the player is. */
+    private void broadcastToFrames(String message) {
+        // While the player is popped out it lives in its own WebView, so both surfaces are fed:
+        // whichever one holds the player has a frame to receive it.
+        broadcastTo(web, message);
+        if (mini != null) broadcastTo(mini.player(), message);
+    }
+
+    private void broadcastTo(WebView target, String message) {
+        if (target == null) return;
+        // The top page is usually the direct parent of the player iframe, and it is not one of
+        // its own frames, so it gets the message directly as well.
+        String js = "(function(){try{"
+                + "try{window.postMessage('" + message + "','*');}catch(e){}"
+                + "for(var i=0;i<window.frames.length;i++){"
+                + "try{window.frames[i].postMessage('" + message + "','*');}catch(e){}}"
+                + "}catch(e){}})()";
+        try {
+            target.evaluateJavascript(js, null);
+        } catch (Exception ignored) {
+            // Frame gone mid-lock; the next page load starts unlocked anyway.
+        }
+    }
+
+    private String loadAsset(String name) {
+        try (java.io.InputStream in = getAssets().open(name)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            return out.toString("UTF-8");
+        } catch (Throwable t) {
+            Log.w(TAG, "gesture asset missing: " + name, t);
+            return null;
+        }
+    }
+
     private void toast(String message) {
         long now = SystemClock.elapsedRealtime();
         if (now - lastToastAt < TOAST_INTERVAL_MS) {
@@ -1260,6 +1636,8 @@ public class MainActivity extends Activity {
         web.setVisibility(View.VISIBLE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         showSystemBars();
+        // Back to the portrait site.
+        applyOrientation();
         if (fullscreenCallback != null) {
             fullscreenCallback.onCustomViewHidden();
             fullscreenCallback = null;
@@ -1299,6 +1677,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        // The crop is measured against the viewport the player was reported in, so a rotation
+        // invalidates it. Expanding is the honest answer: the stream goes back to full size,
+        // where it was always going to be watched.
+        if (mini != null) expandMini();
+    }
+
+    @Override
     protected void onSaveInstanceState(Bundle outState) {
         web.saveState(outState);
         super.onSaveInstanceState(outState);
@@ -1306,31 +1693,336 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // Inside the small window back belongs to the system: it expands or closes it.
+        if (isInPictureInPictureMode()) {
+            super.onBackPressed();
+            return;
+        }
+        // The lock screen owns back: leaving the page while it is up would be an escape from
+        // the lock without the padlock, and the page would keep playing unseen.
+        if (screenLocked) {
+            setScreenLocked(false);
+            return;
+        }
         if (fullscreenView != null) {
             exitFullscreen();
+            return;
+        }
+        // Back leaves the page but not the stream: the player is cropped into the floating
+        // window, untouched, and the site continues underneath in a WebView of its own.
+        // playerHost must be the surface on screen: while the player is floating, the live
+        // player belongs to the other WebView and its box says nothing about this page.
+        if (mini == null && playerHost == web && playerLoaded && playerRect != null
+                && (web.canGoBack() || !olderPages.isEmpty()) && popOut()) {
             return;
         }
         if (web.canGoBack()) {
             web.goBack();
             return;
         }
+        String previous = olderPages.pollLast();
+        if (previous != null) {
+            web.loadUrl(previous);
+            return;
+        }
+        if (mini != null) {
+            // Nothing left to navigate to, but the stream is still up: closing the window is
+            // what the user means by back here.
+            closeMini();
+            return;
+        }
         super.onBackPressed();
+    }
+
+    private final MiniWindow.Host miniHost = new MiniWindow.Host() {
+        @Override
+        public void onMiniClose(MiniWindow window) {
+            closeMini();
+        }
+
+        @Override
+        public void onMiniExpand(MiniWindow window) {
+            expandMini();
+        }
+    };
+
+    /**
+     * Back with a stream up. The page on screen is left, but its WebView is not: it keeps the
+     * player, and the site is handed a second WebView that loads the page back is going to.
+     * That is the only way to keep the stream running — the player is an iframe of the page, so
+     * navigating that page (or copying it anywhere) destroys the frame and restarts playback.
+     */
+    private boolean popOut() {
+        if (mini != null || playerRect == null) return false;
+        WebView playing = web;
+        String previous = previousPage(playing);
+        Log.i(TAG, "popOut prev=" + previous + " rect=" + playerRect
+                + " host=" + (playerHost == web) + " loaded=" + playerLoaded);
+        if (previous == null) return false;
+
+        WebView site = new WebView(this);
+        prepareWeb(site);
+        root.addView(site, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        web = site;
+        openMini(playing);
+        site.loadUrl(previous);
+        return true;
+    }
+
+    /** Wraps the playing WebView in the corner window and points the window at the player box. */
+    private boolean openMini(WebView playing) {
+        RectF rect = playerRect;
+        float innerWidth = playerInnerW;
+        float innerHeight = playerInnerH;
+        if (mini != null || rect == null || innerWidth <= 0f || innerHeight <= 0f) return false;
+
+        root.removeView(playing);
+        MiniWindow window = new MiniWindow(this, playing, rect, innerWidth, innerHeight);
+        window.setHost(miniHost);
+        int width = MiniWindow.initialWidth(this);
+        int height = window.naturalHeight(width);
+        root.addView(window, new FrameLayout.LayoutParams(width, height));
+        window.place(width, height);
+
+        int margin = dp(12);
+        window.setX(Math.max(0, root.getWidth() - width - margin));
+        window.setY(Math.max(0, root.getHeight() - height - margin));
+        mini = window;
+        // Lock, rotation and the swipe HUD belong to a full-size player; in a 180px window they
+        // would cover the video. The player's own controls stay, and work: a tap goes through.
+        broadcastTo(playing, "__mv_pip");
+        return true;
+    }
+
+    /** Closes the floating window and stops the stream it was showing. */
+    private void closeMini() {
+        MiniWindow window = mini;
+        mini = null;
+        if (window == null) return;
+        WebView playing = window.detachPlayer();
+        root.removeView(window);
+        window.release();
+        if (playerHost == playing) {
+            playerHost = null;
+            playerRect = null;
+            playerInnerW = 0f;
+            playerInnerH = 0f;
+        }
+        if (playerLoadedHost == playing) {
+            playerLoaded = false;
+            playerLoadedHost = null;
+        }
+        stopWebView(playing);
+    }
+
+    /** Puts the floating player back in the page, full size, and drops the site's WebView. */
+    private void expandMini() {
+        MiniWindow window = mini;
+        mini = null;
+        if (window == null) return;
+        WebView playing = window.detachPlayer();
+        root.removeView(window);
+        window.release();
+
+        WebView site = web;
+        web = playing;
+        if (site != null) {
+            root.removeView(site);
+            stopWebView(site);
+        }
+        root.addView(playing, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        playerHost = playing;
+        broadcastTo(playing, "__mv_unpip");
+    }
+
+    private void stopWebView(WebView view) {
+        if (view == null) return;
+        try {
+            view.stopLoading();
+            view.setWebChromeClient(null);
+            view.setWebViewClient(null);
+            view.loadUrl("about:blank");
+            view.destroy();
+        } catch (Throwable ignored) {
+            // Already torn down.
+        }
+    }
+
+    /**
+     * The page one step back, taking it out of the list it lives in. The site is a single-page
+     * app, so its history is the only record of where the user has been; when the player is
+     * popped out, that WebView stops being the one on screen, and everything behind the current
+     * entry is copied here so the new WebView can still walk back through the site.
+     */
+    private String previousPage(WebView from) {
+        WebBackForwardList list = from.copyBackForwardList();
+        int index = list.getCurrentIndex();
+        if (index > 0) {
+            for (int i = 0; i < index - 1; i++) {
+                WebHistoryItem item = list.getItemAtIndex(i);
+                String url = item == null ? null : item.getUrl();
+                if (url != null && !url.startsWith("about:") && !olderPages.contains(url)) {
+                    olderPages.addLast(url);
+                }
+            }
+            WebHistoryItem previous = list.getItemAtIndex(index - 1);
+            String url = previous == null ? null : previous.getUrl();
+            if (url != null && !url.startsWith("about:")) {
+                while (olderPages.size() > 64) olderPages.pollFirst();
+                return url;
+            }
+        }
+        return olderPages.pollLast();
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    /**
+     * The home key. This is the one gesture that turns the player into a window of its own,
+     * outside the app: pressing home with a stream mounted leaves the player floating on the
+     * launcher, exactly as YouTube does, and the activity is never finished by it.
+     */
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (SystemClock.uptimeMillis() - externalLaunchAt < 1500) return;
+        // A stream, not merely a page: playerRect is withdrawn when the document holding the
+        // player goes away, so a browse page never opens the system window.
+        if (mini == null && (playerRect == null || !playerLoaded || playerHost != web)) return;
+        if (isInPictureInPictureMode()) return;
+        enterPlayerWindow();
+    }
+
+    /**
+     * Shrinks the activity into the system's picture-in-picture window, which keeps rendering
+     * and playing: a mini player of the exact stream the user was watching, paused or not.
+     *
+     * Back fires before any player code could run, so this cannot go through the player's own
+     * button — and that button could not work here anyway, since requestPictureInPicture()
+     * needs a user gesture inside the frame and a WebView does not expose the API at all.
+     */
+    private boolean enterPlayerWindow() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+        PictureInPictureParams params;
+        try {
+            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder();
+            int w = playerAspectW;
+            int h = playerAspectH;
+            if ((w <= 0 || h <= 0) && playerRect != null) {
+                // The frame reports its own video size; the page's box is the fallback, and for
+                // the floating window it is the only one there is.
+                w = Math.round(playerRect.width());
+                h = Math.round(playerRect.height());
+            }
+            if (w > 0 && h > 0) {
+                // The platform throws for ratios outside 0.418..2.39, so near-square videos
+                // simply keep the window's default shape.
+                double ratio = (double) w / (double) h;
+                if (ratio >= 0.42 && ratio <= 2.39) {
+                    builder.setAspectRatio(new Rational(w, h));
+                }
+            }
+            params = builder.build();
+            setPictureInPictureParams(params);
+        } catch (Exception e) {
+            Log.w(TAG, "picture-in-picture params rejected: " + e);
+            return false;
+        }
+        pipRequested = true;
+        boolean entered;
+        try {
+            entered = enterPictureInPictureMode(params);
+        } catch (Exception e) {
+            Log.w(TAG, "picture-in-picture refused: " + e);
+            entered = false;
+        }
+        if (!entered) pipRequested = false;
+        return entered;
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, Configuration config) {
+        super.onPictureInPictureModeChanged(inPip, config);
+        pipRequested = false;
+        // In the small window the gesture layer has nothing to do: taps there open the system
+        // menu, so the lock and rotation buttons would only be in the way.
+        if (inPip) {
+            applyWindowMode(true);
+        } else {
+            // Reported while the activity is still settling: MIUI calls this with false
+            // moments after entering the window. Re-reading the real state is the only thing
+            // that can tell the two apart, so the exit is applied shortly afterwards.
+            root.postDelayed(() -> {
+                if (!isInPictureInPictureMode()) applyWindowMode(false);
+            }, 600);
+        }
+    }
+
+    /**
+     * Everything that changes when the activity is (or stops being) the system's small window:
+     * the injected buttons are pointless there, and the floating player takes the whole surface
+     * so the window shows the video rather than a scaled screenshot of the site.
+     */
+    private void applyWindowMode(boolean inPip) {
+        broadcastToFrames(inPip ? "__mv_pip" : "__mv_unpip");
+        if (mini != null) {
+            web.setVisibility(inPip ? View.GONE : View.VISIBLE);
+            mini.setImmersive(inPip);
+        }
+        if (!inPip) {
+            applyOrientation();
+            resumeWeb();
+        }
+    }
+
+    /** web.onPause(), once, and only when the WebView is not being shown in the small window. */
+    private void pauseWeb() {
+        if (webPaused || web == null) return;
+        webPaused = true;
+        web.onPause();
+    }
+
+    private void resumeWeb() {
+        if (!webPaused || web == null) return;
+        webPaused = false;
+        web.onResume();
     }
 
     @Override
     protected void onPause() {
-        web.onPause();
+        // Pausing the WebView is what stops the page; the small window is still showing it,
+        // so that has to be skipped while it is up or the mini player would freeze on the
+        // last frame it painted.
+        if (!isInPictureInPictureMode() && !pipRequested) {
+            pauseWeb();
+            // The floating window is a second WebView, so it needs the same treatment: without
+            // this its audio would keep playing from a backgrounded app.
+            if (mini != null) mini.player().onPause();
+        }
         super.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        web.onResume();
+        resumeWeb();
+        if (mini != null) mini.player().onResume();
+    }
+
+    @Override
+    protected void onStop() {
+        // Dismissed from the small window without ever coming back to the foreground.
+        if (!isInPictureInPictureMode()) pauseWeb();
+        super.onStop();
     }
 
     @Override
     protected void onDestroy() {
+        closeMini();
         if (web != null) {
             root.removeView(web);
             web.stopLoading();

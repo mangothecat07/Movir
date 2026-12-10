@@ -567,6 +567,101 @@ generic HTTP client: the site's player behaves differently depending on how it w
   later may fail; tap the button again to re-sniff and restart the proxy.
 - VLC must be installed (`org.videolan.vlc`). Without it a chooser appears instead.
 
+## The player layer
+
+The site's player is a cross-origin iframe, so nothing in the app can see or touch it directly.
+`app/src/main/assets/movir-gestures.js` is injected as a document-start script into every frame
+(`addDocumentStartJavaScript`, `*`), which puts it next to the `<video>` inside the provider
+frame — the only place the video's own touches are visible. It installs only on a provider host,
+so the site's browse pages never get player controls and never report a stream.
+
+**Lock and orientation.** Two buttons, top right, sized and faded like the player's own: a
+padlock (outline → filled) and a rotation icon (a phone between two arrows; locked, the arrows
+stay and a padlock replaces the phone). The lock is drawn *inside* the frame over a transparent
+blocker, so the player's own controls stop receiving touches while it is up, and the video keeps
+playing underneath. Back releases it: the frame reports the lock to `PlayerBridge`, native
+remembers it, and back broadcasts `__mv_unlocked` instead of navigating — a lock that back could
+not open would be a trap. The rotation button locks orientation only: both locks resolve to
+`SCREEN_ORIENTATION_LOCKED`, which freezes the current rotation rather than forcing landscape.
+
+Free rotation belongs to the fullscreen player and nowhere else. A fullscreen player runs the
+activity as `FULL_SENSOR`, the one mode that keeps following the accelerometer even when the
+phone's own rotation lock is on; every other surface — the site, the floating window — is
+`SCREEN_ORIENTATION_PORTRAIT`, so turning the phone while browsing does not turn the page.
+`onShowCustomView`/`exitFullscreen` re-apply the policy, because that is where the transition
+between the two happens.
+
+**Swipes.** Right half is volume (`STREAM_MUSIC`, the stream the hardware keys drive), left half
+is brightness (a per-window `screenBrightness` override, floored at 0.03 so the screen cannot be
+made unreadable; the system value is never modified). The HUD is a vertical bar with the icon
+above and the percentage on the side facing the centre, scaled to the viewport so it is the same
+size relative to the video in fullscreen. Vertical swipes are only taken once they are clearly
+vertical — a mostly horizontal drag is the player's own seek gesture and is left alone. The HUD
+and buttons are re-parented into `document.fullscreenElement` on `fullscreenchange`, because
+that element is a different host than the body.
+
+**The mini player.** Back with a stream up leaves the page but not the stream, as in YouTube:
+the page back is going to is loaded in a second WebView underneath, and the playing WebView goes
+into a small window in the corner.
+
+It is deliberately **not** a new player. Reopening the player URL in a second WebView restarts
+the stream from zero — no buffer, no position, a visible reload. Moving the iframe into a
+floating box is no better: re-parenting an iframe destroys and recreates its browsing context,
+which the device confirmed (`player loaded=false` followed by a fresh document at the window's
+size, and playback back at 0:00). So nothing is moved or reloaded at all: the live WebView is
+kept at its original size inside a small clipped `FrameLayout`, and scaled and shifted so that
+only the player's rectangle is visible. `MiniWindow` is a viewport onto a WebView that never
+stopped — playback is continuous by construction.
+
+The rectangle comes from the page, not the frame: a cross-origin frame cannot measure its own
+position, so the top document finds the provider iframe, takes `getBoundingClientRect()`, and
+posts it with `window.innerWidth` (`MovirPlayer.setPlayerRect`, polled every 400 ms, withdrawn
+after two misses). Native converts CSS pixels to device pixels (`WebView.width / innerWidth`)
+and applies
+
+```
+scale       = windowWidth / (rectWidth * cssToPx)
+translation = -rectOrigin * cssToPx * scale
+```
+
+to the WebView, so the crop stays exact at every window size. Drag anywhere to move it; the
+bottom-*left* corner resizes it, keeping the video's aspect ratio — that is the edge with room
+to travel, since the window hangs on the right margin; the right edge stays put and the window
+grows and shrinks leftwards. The two small buttons expand it
+back to the page (the site's WebView is dropped, the player's is restored full size) or close it
+(the WebView is torn down, so the audio stops). A tap that is not a drag still reaches the video.
+
+**One stream at a time.** A player mounting on the page the user is looking at closes the
+floating window, so opening another title replaces the old stream instead of playing both. The
+site routes client-side, so this is driven by the frame's `setPlayerLoaded(true)` report — no
+navigation callback fires for a `pushState` route change.
+
+**History.** Popping the player out hands the site a fresh WebView, which starts with no history.
+The playing WebView's `copyBackForwardList()` is read first: the entry before the current one is
+what the new WebView loads, and the rest are kept in `olderPages` and reloaded as back goes
+further. Reloading is safe here — the stream is in the other surface.
+
+**Leaving the app.** The home key turns the stream into the system's picture-in-picture window
+(`onUserLeaveHint`, only while a real player is up: an error page or a browse page has no player
+and gets nothing). While the floating window is up it goes full screen and hides the page behind
+it, so the system window is the video and not a scaled screenshot of the site. The frame's own
+pop-out button cannot do this: `document.pictureInPictureEnabled` is `false` in this WebView
+(measured: `pipApi=false`, and the player hides its own button as a result), so the window has to
+be the platform's around the activity.
+
+**Known issue, unfixed.** Navigating back from the floating window (or from the system
+picture-in-picture window) into the player page can leave the controls layer *duplicated*:
+the page shows two lock buttons and two rotation buttons. The layer is its own overlay, so it
+should only ever exist once; the duplication is being tracked on the `control injection`
+branch, which replaces the overlay with buttons inserted into the provider's own control bar.
+
+**What was verified on the device**, API 35, 1080x2400: player box `375.3x210.5` CSS of `392`
+viewport; back from a watch page landed on the previous page with the stream still playing at
+4:18 and running to 4:37 across a drag and a resize — no reload, no restart; the corner grip
+kept 16:9; the X stopped the audio and left the page working; expand restored the full player;
+home produced the system window with the video in it; navigating to another title closed the
+window by itself.
+
 ## Limits
 
 - No ad blocker. In-page banners served from `movir.lol` itself are invisible to a host

@@ -1,0 +1,840 @@
+/*
+ * Player gestures and lock, injected at document start into every frame.
+ *
+ * The video is the provider's cross-origin iframe, so nothing can reach its DOM from the
+ * app. This script is the exception: the WebView's document-start injection runs inside
+ * that frame, next to the player's own code. It does five things and nothing else:
+ *
+ *   - a vertical swipe on the right half of the video changes the media volume,
+ *   - a vertical swipe on the left half changes the window brightness,
+ *   - a lock button in the top-right corner locks the player,
+ *   - an orientation button next to it freezes rotation only,
+ *   - while fully locked, every touch except the lock itself is swallowed.
+ *
+ * Only frames that actually contain a video large enough to be the player install anything.
+ * That keeps the buttons out of ad frames and out of the top page, which has no video.
+ *
+ * Volume and brightness go through window.MovirPlayer, the native bridge. The native side is
+ * used rather than <video>.volume + a CSS dim layer because that is what the other players
+ * do: the volume is the phone's media volume (the one the volume keys change), and the
+ * brightness is the window's real backlight override, not a black rectangle. Orientation is
+ * native for the same reason: only the activity can ask the system to rotate against the
+ * user's rotation lock (and WebView cannot).
+ *
+ * Fullscreen matters here. When a player goes fullscreen, the browser renders only the
+ * fullscreen element and its descendants; everything else in the body disappears, which is
+ * why a fixed overlay appended to <body> vanished in fullscreen while its listeners kept
+ * firing. The HUD, the buttons and the touch blocker are therefore re-parented into
+ * document.fullscreenElement whenever that changes.
+ *
+ * If the bridge is unavailable (an old WebView), volume falls back to the element and
+ * brightness falls back to dimming the video with an overlay.
+ */
+(function () {
+  "use strict";
+  if (window.__mvPlayer) return;
+  window.__mvPlayer = 1;
+
+  // A swipe is recognised only after this much vertical travel, so taps and horizontal
+  // seeks still reach the player untouched.
+  var EDGE = 14;
+  // The player's controls stay ~4 s after the last touch and never fade while paused; the
+  // buttons follow the same rule.
+  var HIDE_MS = 4000;
+  var TAP_SLOP = 12;
+  var MIN_W = 160;
+  var MIN_H = 90;
+  var MIN_SHARE = 0.20; // of the frame's viewport
+
+  // 24px glyphs in 56px boxes: the same easy-to-hit footprint as the player's own controls.
+  var LOCK_PATH = "M12 3a5 5 0 0 0-5 5v2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"
+      + "a2 2 0 0 0-2-2h-1V8a5 5 0 0 0-5-5zm0 2a3 3 0 0 1 3 3v2H9V8a3 3 0 0 1 3-3z";
+  // Material "screen_rotation", 960-unit grid: a phone between two curved arrows. The
+  // locked form keeps the arrows and swaps the phone for a padlock.
+  var ROTATE_PATH = "M496-182 182-496q-23-23-23-54t23-54l174-174q23-23 54-23t54 23l314 314q23 23 "
+      + "23 54t-23 54L604-182q-23 23-54 23t-54-23Zm54-58 170-170-310-310-170 170 310 310ZM480 0q-99 0"
+      + "-186.5-37.5t-153-103Q75-206 37.5-293.5T0-480h80q0 71 24 136t66.5 117Q213-175 272-138.5T401-87"
+      + "L296-192l56-56L588-12q-26 6-53.5 9T480 0Zm400-480q0-71-24-136t-66.5-117Q747-785 688-821.5"
+      + "T559-873l105 105-56 56-236-236q26-6 53.5-9t54.5-3q99 0 186.5 37.5t153 103q65.5 65.5 103 153"
+      + "T960-480h-80Zm-400 0Z";
+  // Just the two arrows, with the phone sub-path removed.
+  var ROTATE_ARCS = "M480 0q-99 0-186.5-37.5t-153-103Q75-206 37.5-293.5T0-480h80q0 71 24 136t66.5 117"
+      + "Q213-175 272-138.5T401-87L296-192l56-56L588-12q-26 6-53.5 9T480 0Zm400-480q0-71-24-136"
+      + "t-66.5-117Q747-785 688-821.5T559-873l105 105-56 56-236-236q26-6 53.5-9t54.5-3q99 0 186.5 37.5"
+      + "t153 103q65.5 65.5 103 153T960-480h-80Z";
+
+  /*
+   * The player is always a provider iframe; the site's own pages are not players, and they do
+   * have videos of their own (previews, trailers). Installing there would put the lock button
+   * on the browse pages and — worse — tell the app that a stream is up when there is none, so
+   * back and the home key would treat every page as a player. The list is the same one the
+   * native side documents as the embedding providers.
+   */
+  var PROVIDER_HOSTS = [
+    "vidlink.pro", "vidy.st", "cinemaos.tech", "cinesrc.st",
+    "bingeapi.st", "embedmaster.link", "freemoviesstreaming.site"
+  ];
+
+  function isProviderHost(host) {
+    host = String(host || "").toLowerCase();
+    for (var i = 0; i < PROVIDER_HOSTS.length; i++) {
+      var provider = PROVIDER_HOSTS[i];
+      if (host === provider || host.slice(-(provider.length + 1)) === "." + provider) return true;
+    }
+    return false;
+  }
+
+  var state = {
+    installed: false,
+    gesture: null,
+    locked: false,
+    orientationLocked: false,
+    controls: null,
+    lockBtn: null,
+    rotateBtn: null,
+    blocker: null,
+    volHud: null,
+    brightHud: null,
+    hudTimer: 0,
+    iconTimer: 0,
+    dim: null,
+    dimPct: 100,
+    lastLock: 0,
+    lastOrient: 0,
+    diagnosed: false,
+    pip: false,
+    misses: 0,
+    reportedUrl: ""
+  };
+
+  function bridge() {
+    return window.MovirPlayer || null;
+  }
+
+  function clampPct(value) {
+    value = Math.round(value);
+    return value < 0 ? 0 : (value > 100 ? 100 : value);
+  }
+
+  // The largest <video> in this document. Players sometimes keep detached or hidden
+  // decorative videos around, so the area decides.
+  function video() {
+    var list = document.getElementsByTagName("video");
+    var best = null;
+    var area = 0;
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i].getBoundingClientRect();
+      var a = r.width * r.height;
+      if (a > area) {
+        area = a;
+        best = list[i];
+      }
+    }
+    return best;
+  }
+
+  function usable(v) {
+    if (!v) return false;
+    var r = v.getBoundingClientRect();
+    return r.width >= MIN_W && r.height >= MIN_H &&
+      r.width * r.height >= (window.innerWidth * window.innerHeight) * MIN_SHARE;
+  }
+
+  /*
+   * Where the overlays live. In fullscreen the body is not rendered, but the fullscreen
+   * element is, so the nodes move into it. A <video> cannot host children; in that case the
+   * overlays stay in the body and the player's own fullscreen UI is all the user sees.
+   */
+  function host() {
+    var fs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fs && fs.tagName !== "VIDEO") return fs;
+    return document.body;
+  }
+
+  function mount(node) {
+    var h = host();
+    if (h && node.parentNode !== h) h.appendChild(node);
+  }
+
+  function mountAll() {
+    if (state.controls) mount(state.controls);
+    if (state.blocker) mount(state.blocker);
+    if (state.volHud) mount(state.volHud);
+    if (state.brightHud) mount(state.brightHud);
+    if (state.dim) mount(state.dim);
+  }
+
+  function make(tag, css) {
+    var e = document.createElement(tag);
+    e.style.cssText = css;
+    return e;
+  }
+
+  function svg(markup) {
+    return '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" '
+      + 'style="pointer-events:none;display:block">' + markup + "</svg>";
+  }
+
+  /* ---------------------------------------------------------------- gesture HUD */
+
+  /*
+   * VLC-style readout: a vertical bar with the source icon above it and the percentage on
+   * the side that faces the middle of the screen. Volume lives on the left (percentage to
+   * its right), brightness on the right (percentage to its left).
+   */
+  function gestureHud(kind) {
+    var onRight = kind === "b";
+    var wrap = make("div",
+      "position:fixed;top:50%;transform:translateY(-50%);display:flex;" +
+      "align-items:center;gap:14px;" + (onRight ? "right:12%;flex-direction:row-reverse;" : "left:12%;") +
+      "z-index:2147483646;pointer-events:none;opacity:0;transition:opacity .15s;" +
+      "filter:drop-shadow(0 1px 3px rgba(0,0,0,.85));");
+
+    var barWrap = make("div", "position:relative;display:flex;align-items:center;");
+    var icon = make("div",
+      "position:absolute;bottom:calc(100% + 9px);left:50%;transform:translateX(-50%);" +
+      "line-height:0;");
+    icon.innerHTML = onRight
+      ? svg('<circle cx="12" cy="12" r="4" fill="#fff"/>'
+          + '<g fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round">'
+          + '<path d="M12 2.2v2.4M12 19.4v2.4M2.2 12h2.4M19.4 12h2.4'
+          + 'M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></g>')
+      : svg('<path d="M4 9.2h3.2L12 5v14l-4.8-4.2H4z" fill="#fff"/>'
+          + '<g fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round">'
+          + '<path d="M15.3 8.9a4.5 4.5 0 0 1 0 6.2"/>'
+          + '<path d="M17.9 6.3a8.2 8.2 0 0 1 0 11.4"/></g>');
+
+    var bar = make("div",
+      "position:relative;width:5px;height:132px;border-radius:3px;" +
+      "background:rgba(255,255,255,.30);overflow:hidden;");
+    var fill = make("div",
+      "position:absolute;left:0;right:0;bottom:0;height:50%;border-radius:3px;" +
+      "background:#fff;transition:height .06s linear;");
+    bar.appendChild(fill);
+    barWrap.appendChild(icon);
+    barWrap.appendChild(bar);
+
+    var pct = make("div",
+      "font:600 20px/1 Outfit,Roboto,sans-serif;color:#fff;letter-spacing:.3px;" +
+      "font-variant-numeric:tabular-nums;");
+    pct.textContent = "50%";
+
+    wrap.appendChild(barWrap);
+    wrap.appendChild(pct);
+    mount(wrap);
+    var hud = { root: wrap, fill: fill, pct: pct, bar: bar, icon: icon };
+    layoutHud(hud);
+    return hud;
+  }
+
+  /*
+   * Sized for a fullscreen frame, so the same readout is a fraction of that when the player is
+   * inline. 392px is the height the fullscreen frame reports: at that size the numbers are the
+   * originals, and a 210px inline player gets a little over half of them. Floored so the
+   * percentage never drops below legibility.
+   */
+  function hudScale() {
+    var s = (window.innerHeight || 392) / 392;
+    if (s > 1) s = 1;
+    if (s < 0.55) s = 0.55;
+    return s;
+  }
+
+  function layoutHud(hud) {
+    var s = hudScale();
+    hud.bar.style.height = Math.round(132 * s) + "px";
+    hud.bar.style.width = (s < 0.8 ? 4 : 5) + "px";
+    hud.pct.style.font = "600 " + Math.round(20 * s) + "px/1 Outfit,Roboto,sans-serif";
+    hud.root.style.gap = Math.round(14 * s) + "px";
+    var glyph = hud.icon.firstChild;
+    if (glyph) {
+      glyph.setAttribute("width", Math.round(24 * s));
+      glyph.setAttribute("height", Math.round(24 * s));
+    }
+    hud.icon.style.bottom = "calc(100% + " + Math.round(9 * s) + "px)";
+  }
+
+  function showGesture(kind, value) {
+    var hud = kind === "v" ? volumeHud() : brightnessHud();
+    var other = kind === "v" ? brightnessHud() : volumeHud();
+    // The frame can have changed size since the last swipe (inline <-> fullscreen).
+    layoutHud(hud);
+    other.root.style.opacity = "0";
+    hud.fill.style.height = value + "%";
+    hud.pct.textContent = value + "%";
+    hud.root.style.opacity = "1";
+    clearTimeout(state.hudTimer);
+    state.hudTimer = setTimeout(function () {
+      hud.root.style.opacity = "0";
+    }, 1200);
+  }
+
+  function volumeHud() {
+    if (!state.volHud) state.volHud = gestureHud("v");
+    return state.volHud;
+  }
+
+  function brightnessHud() {
+    if (!state.brightHud) state.brightHud = gestureHud("b");
+    return state.brightHud;
+  }
+
+  function hideGestureHuds() {
+    if (state.volHud) state.volHud.root.style.opacity = "0";
+    if (state.brightHud) state.brightHud.root.style.opacity = "0";
+  }
+
+  function dimLayer() {
+    if (!state.dim) {
+      state.dim = make("div",
+        "position:fixed;inset:0;background:transparent;pointer-events:none;" +
+        "z-index:2147483644;transition:background .1s;");
+    }
+    mount(state.dim);
+    return state.dim;
+  }
+
+  /* ---------------------------------------------------------------- buttons */
+
+  /*
+   * One button = a 56px hit box with a 24px glyph centred in it, exactly like the player's
+   * own controls. The listeners live on the box, the glyph is pointer-events:none, and a tap
+   * is anything that stays within TAP_SLOP — a finger tap always jitters a few pixels, which
+   * is why an exact "no touchmove at all" test made only the glyph work.
+   */
+  function button(initialSvg) {
+    // No border-radius on the box itself: CSS clips hit-testing to the rounded shape, so a
+    // circular button actually has a circular (smaller) touch area. The box stays a full
+    // square and the round ripple is a separate, pointer-transparent child.
+    var b = make("div",
+      "position:relative;width:56px;height:56px;display:flex;" +
+      "align-items:center;justify-content:center;pointer-events:auto;touch-action:none;" +
+      "-webkit-tap-highlight-color:transparent;");
+    b.innerHTML = initialSvg;
+    var ripple = make("div",
+      "position:absolute;left:8px;top:8px;width:40px;height:40px;border-radius:20px;" +
+      "background:transparent;pointer-events:none;transition:background .15s;");
+    b.insertBefore(ripple, b.firstChild);
+    b.MovirRipple = ripple;
+    return b;
+  }
+
+  function bindButton(b, action) {
+    var startedAt = 0;
+    var startX = 0;
+    var startY = 0;
+    var moved = false;
+    var lastTouch = 0;
+
+    function press(x, y) {
+      startedAt = Date.now();
+      startX = x;
+      startY = y;
+      moved = false;
+      if (b.MovirRipple) b.MovirRipple.style.background = "rgba(255,255,255,.20)";
+    }
+
+    function drag(x, y) {
+      if (Math.abs(x - startX) > TAP_SLOP || Math.abs(y - startY) > TAP_SLOP) moved = true;
+    }
+
+    function release() {
+      if (b.MovirRipple) b.MovirRipple.style.background = "rgba(0,0,0,0)";
+      lastTouch = Date.now();
+      if (!moved && lastTouch - startedAt < 900) action();
+    }
+
+    b.addEventListener("touchstart", function (e) {
+      e.stopPropagation();
+      var t = e.touches[0];
+      if (t) press(t.clientX, t.clientY);
+    }, { capture: true, passive: true });
+    b.addEventListener("touchmove", function (e) {
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      var t = e.touches[0];
+      if (t) drag(t.clientX, t.clientY);
+    }, { capture: true, passive: false });
+    b.addEventListener("touchend", function (e) {
+      e.stopPropagation();
+      e.preventDefault();
+      release();
+    }, { capture: true, passive: false });
+    b.addEventListener("touchcancel", function (e) {
+      e.stopPropagation();
+      if (b.MovirRipple) b.MovirRipple.style.background = "rgba(0,0,0,0)";
+      moved = true;
+    }, { capture: true });
+    // Mouse only (desktop emulation); a real tap already went through touchend.
+    b.addEventListener("click", function (e) {
+      e.stopPropagation();
+      e.preventDefault();
+      if (Date.now() - lastTouch > 500) action();
+    });
+  }
+
+  function controls() {
+    if (!state.controls) {
+      state.controls = make("div",
+        "position:fixed;top:2px;right:2px;display:flex;align-items:center;gap:0;" +
+        "z-index:2147483647;opacity:0;transition:opacity .2s;");
+      state.rotateBtn = button(rotateSvg(false));
+      state.lockBtn = button(lockSvg(false));
+      state.controls.appendChild(state.rotateBtn);
+      state.controls.appendChild(state.lockBtn);
+    }
+    mount(state.controls);
+    return state.controls;
+  }
+
+  function rotateSvg(locked) {
+    var body = locked
+      // Locked: the same two arrows, with the phone replaced by a padlock.
+      ? '<path d="' + ROTATE_ARCS + '" fill="none" stroke="#fff" stroke-width="54"/>'
+        + '<path d="' + LOCK_PATH + '" transform="translate(168 194) scale(26)" fill="#fff"/>'
+      : '<path d="' + ROTATE_PATH + '" fill="none" stroke="#fff" stroke-width="54"/>';
+    return '<svg width="24" height="24" viewBox="0 -960 960 960" aria-hidden="true" '
+      + 'style="pointer-events:none;display:block">' + body + "</svg>";
+  }
+
+  function lockSvg(filled) {
+    var body = filled
+      ? '<path d="' + LOCK_PATH + '" fill="#fff"/>'
+      : '<path d="' + LOCK_PATH + '" fill="none" stroke="#fff" stroke-width="1.35" '
+        + 'stroke-linejoin="round"/>';
+    return '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" '
+      + 'style="pointer-events:none;display:block">' + body + "</svg>";
+  }
+
+  var painted = { lock: null, rotate: null };
+
+  function paintButtons() {
+    if (!state.lockBtn || !state.rotateBtn) return;
+    if (painted.lock !== state.locked) {
+      painted.lock = state.locked;
+      state.lockBtn.innerHTML = lockSvg(state.locked);
+    }
+    if (painted.rotate !== state.orientationLocked) {
+      painted.rotate = state.orientationLocked;
+      state.rotateBtn.innerHTML = rotateSvg(state.orientationLocked);
+    }
+    // Full lock leaves the padlock as the only operable control.
+    state.rotateBtn.style.display = state.locked ? "none" : "flex";
+  }
+
+  /*
+   * Matches the player's own control bar: visible on touch, still there while paused, fading
+   * HIDE_MS after the last interaction only while the video is actually playing.
+   */
+  function scheduleHide() {
+    clearTimeout(state.iconTimer);
+    var v = video();
+    if (v && v.paused) return;
+    state.iconTimer = setTimeout(function () {
+      if (state.controls) state.controls.style.opacity = "0";
+    }, HIDE_MS);
+  }
+
+  function showControls() {
+    if (state.pip) return;
+    paintButtons();
+    controls().style.opacity = "1";
+    scheduleHide();
+  }
+
+  function watchPlayback() {
+    var v = video();
+    if (!v || v.__mvWatched) return;
+    v.__mvWatched = 1;
+    ["play", "playing", "pause", "ended", "waiting"].forEach(function (event) {
+      v.addEventListener(event, function () { showControls(); });
+    });
+  }
+
+  /* Reports the button geometry once per layout so hit-area problems are visible in logcat. */
+  function pipButtonState() {
+    // The player's own picture-in-picture button only unhides itself when its
+    // supportsPip() check passes, so this reports the same answer the icon did.
+    try {
+      var b = document.querySelector("[data-pip]");
+      if (!b) return "none";
+      var r = b.getBoundingClientRect();
+      return (b.hasAttribute("hidden") ? "hidden" : "shown")
+        + (b.getAttribute("hidden") === "" ? "" : "")
+        + (r.width ? "@" + Math.round(r.width) : "@0");
+    } catch (e) {
+      return "err";
+    }
+  }
+
+  function diag() {
+    var b = bridge();
+    if (!b || !b.diag || !state.lockBtn || !state.rotateBtn) return;
+    try {
+      var r = state.rotateBtn.getBoundingClientRect();
+      var l = state.lockBtn.getBoundingClientRect();
+      b.diag("viewport=" + window.innerWidth + "x" + window.innerHeight
+        + " dpr=" + window.devicePixelRatio
+        + " rotate=" + Math.round(r.left) + "," + Math.round(r.top) + "," +
+        Math.round(r.width) + "x" + Math.round(r.height)
+        + " lock=" + Math.round(l.left) + "," + Math.round(l.top) + "," +
+        Math.round(l.width) + "x" + Math.round(l.height)
+        + " fullscreen=" + (document.fullscreenElement
+          ? document.fullscreenElement.tagName : "none")
+        + " pipApi=" + (typeof document.pictureInPictureEnabled === "undefined"
+          ? "absent" : document.pictureInPictureEnabled)
+        + " webskitPipMode=" + (function () {
+          var v = video();
+          try {
+            return v && typeof v.webkitSupportsPresentationMode === "function"
+              ? String(v.webkitSupportsPresentationMode("picture-in-picture")) : "n/a";
+          } catch (e) { return "err"; }
+        })()
+        + " pipBtn=" + pipButtonState());
+    } catch (e) { /* never break the player for a log line */ }
+  }
+
+  /*
+   * While locked this view sits over the whole frame and swallows every touch, so no player
+   * control can be woken or operated. The buttons are its siblings with a higher z-index and
+   * stay tappable; a tap anywhere else only brings them back.
+   */
+  function blocker() {
+    if (!state.blocker) {
+      var b = make("div",
+        "position:fixed;inset:0;background:transparent;z-index:2147483645;" +
+        "pointer-events:auto;touch-action:none;display:none;");
+      ["touchstart", "touchmove", "touchend", "touchcancel", "mousedown",
+        "mouseup", "click"].forEach(function (type) {
+        b.addEventListener(type, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          if (type === "touchstart" || type === "mousedown") showControls();
+        }, { capture: true, passive: false });
+      });
+      state.blocker = b;
+    }
+    mount(state.blocker);
+    return state.blocker;
+  }
+
+  function setLocked(locked) {
+    var now = Date.now();
+    if (now - state.lastLock < 400) return;
+    state.lastLock = now;
+    state.locked = !!locked;
+    blocker().style.display = state.locked ? "block" : "none";
+    if (state.locked) hideGestureHuds();
+    showControls();
+    var b = bridge();
+    if (b && b.setLocked) {
+      try { b.setLocked(state.locked); } catch (e) { /* old WebView */ }
+    }
+  }
+
+  function setOrientationLocked(locked) {
+    var now = Date.now();
+    if (now - state.lastOrient < 400) return;
+    state.lastOrient = now;
+    state.orientationLocked = !!locked;
+    showControls();
+    var b = bridge();
+    if (b && b.setOrientationLocked) {
+      try { b.setOrientationLocked(state.orientationLocked); } catch (e) { /* old WebView */ }
+    }
+  }
+
+  /* ---------------------------------------------------------------- gestures */
+
+  function volumeNow() {
+    var b = bridge();
+    if (b && b.volume) {
+      try { return clampPct(b.volume()); } catch (e) { /* fall through */ }
+    }
+    var v = video();
+    return v ? clampPct(v.volume * 100) : 50;
+  }
+
+  function brightnessNow() {
+    var b = bridge();
+    if (b && b.brightness) {
+      try { return clampPct(b.brightness()); } catch (e) { /* fall through */ }
+    }
+    return state.dimPct;
+  }
+
+  var lastLoggedVolume = -1;
+  var lastLoggedBrightness = -1;
+
+  function log(kind, value) {
+    if (!window.console || !console.log) return;
+    if (kind === "v") {
+      if (Math.abs(value - lastLoggedVolume) < 5) return;
+      lastLoggedVolume = value;
+    } else {
+      if (Math.abs(value - lastLoggedBrightness) < 5) return;
+      lastLoggedBrightness = value;
+    }
+    console.log("movir-gesture " + (kind === "v" ? "volume " : "brightness ") + value);
+  }
+
+  function setVolume(value) {
+    value = clampPct(value);
+    var b = bridge();
+    if (b && b.setVolume) {
+      try { b.setVolume(value); } catch (e) { /* fall through */ }
+    } else {
+      var v = video();
+      if (v) {
+        try { v.muted = false; v.volume = value / 100; } catch (e) { /* ignore */ }
+      }
+    }
+    log("v", value);
+  }
+
+  function setBrightness(value) {
+    value = clampPct(value);
+    state.dimPct = value;
+    var b = bridge();
+    if (b && b.setBrightness) {
+      try { b.setBrightness(value); } catch (e) { /* fall through */ }
+    } else {
+      dimLayer().style.background = "rgba(0,0,0," + ((100 - value) * 0.008) + ")";
+    }
+    log("b", value);
+  }
+
+  function onDown(e) {
+    showControls();
+    if (state.pip) return;
+    state.gesture = null;
+    if (!state.installed || state.locked || e.touches.length !== 1) return;
+    var v = video();
+    if (!usable(v)) return;
+    var r = v.getBoundingClientRect();
+    var t = e.touches[0];
+    if (t.clientX < r.left || t.clientX > r.right ||
+        t.clientY < r.top || t.clientY > r.bottom) {
+      return;
+    }
+    state.gesture = {
+      x: t.clientX,
+      y: t.clientY,
+      // Right half is volume, left half is brightness.
+      side: t.clientX < (window.innerWidth / 2) ? "b" : "v",
+      span: Math.max(240, r.height),
+      v0: volumeNow(),
+      b0: brightnessNow(),
+      live: false
+    };
+  }
+
+  function onMove(e) {
+    var g = state.gesture;
+    if (!g || state.locked || e.touches.length !== 1) return;
+    var t = e.touches[0];
+    var dy = g.y - t.clientY;
+    var dx = t.clientX - g.x;
+    if (!g.live) {
+      if (Math.abs(dy) < EDGE) return;
+      // Mostly horizontal: that is the player's own seek gesture, not ours.
+      if (Math.abs(dy) < Math.abs(dx) * 1.2) {
+        state.gesture = null;
+        return;
+      }
+      g.live = true;
+    }
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+    var target = (g.side === "v" ? g.v0 : g.b0) + (dy / g.span) * 100;
+    if (g.side === "v") setVolume(target); else setBrightness(target);
+    showGesture(g.side, clampPct(target));
+    showControls();
+  }
+
+  function onUp() {
+    state.gesture = null;
+  }
+
+  /* -------------------------------------------------------- where the player is */
+
+  /*
+   * The mini player is the live WebView cropped to the player frame, so the app needs the
+   * frame's box in CSS pixels — and only the page that holds it can measure it. Reported by
+   * the top document of every provider page, never by the frame itself: a frame cannot see
+   * where it sits in its parent.
+   *
+   * The crop is what keeps the stream alive. Moving or reloading the iframe would restart
+   * playback, so nothing in the DOM is touched: the app shows the part of the already-playing
+   * WebView that the player occupies.
+   */
+  var rectMisses = 0;
+
+  function reportPlayerRect() {
+    if (window.top !== window || !document.body) return;
+    var b = bridge();
+    if (!b || !b.setPlayerRect) return;
+    var found = null;
+    var frames = document.getElementsByTagName("iframe");
+    for (var i = 0; i < frames.length; i++) {
+      var src = frames[i].src || "";
+      var match = /^https?:\/\/([^\/?#]+)/i.exec(src);
+      if (!match || !isProviderHost(match[1])) continue;
+      var r = frames[i].getBoundingClientRect();
+      // Ignore thumbnails and stubs: a real player fills a band of the viewport.
+      if (r.width < 80 || r.height < 45) continue;
+      found = { x: r.left, y: r.top, w: r.width, h: r.height };
+      break;
+    }
+    if (found) {
+      rectMisses = 0;
+      try {
+        b.setPlayerRect(found.x, found.y, found.w, found.h,
+          window.innerWidth, window.innerHeight);
+      } catch (e) { /* old WebView */ }
+      return;
+    }
+    // Two misses before withdrawing: a route change takes the frame away for a moment.
+    if (++rectMisses < 2) return;
+    try { b.clearPlayerRect(); } catch (e) { /* old WebView */ }
+  }
+
+  setInterval(reportPlayerRect, 400);
+  if (document.readyState !== "loading") reportPlayerRect();
+
+  /*
+   * Tells the app that a player is mounted, where it has got to, and which URL this frame is.
+   * Back needs all three: it leaves the page, so the stream can only survive by being reopened
+   * in the app's own mini player, from the position it was at.
+   *
+   * A miss is only reported after two polls: switching to fullscreen briefly detaches the
+   * element, and a spurious "gone" there would cost the user the mini player.
+   */
+  var reported = { loaded: null, w: 0, h: 0, t: -1 };
+
+  function reportPlayer() {
+    var b = bridge();
+    if (!b || !b.setPlayerLoaded) return;
+    var v = video();
+    if (usable(v)) {
+      state.misses = 0;
+      var w = v.videoWidth | 0;
+      var h = v.videoHeight | 0;
+      if (reported.loaded !== true || w !== reported.w || h !== reported.h) {
+        reported.loaded = true;
+        reported.w = w;
+        reported.h = h;
+        try { b.setPlayerLoaded(true, w, h); } catch (e) { /* old WebView */ }
+      }
+      return;
+    }
+    if (reported.loaded !== true) return;
+    if (++state.misses < 2) return;
+    reported.loaded = false;
+    reported.w = 0;
+    reported.h = 0;
+    try { b.setPlayerLoaded(false, 0, 0); } catch (e) { /* old WebView */ }
+  }
+
+  /*
+   * The app shrank into the system's picture-in-picture window, or came back. The tap targets
+   * are useless there — every tap opens the system menu — so they are left hidden and the
+   * gesture layer is switched off until the player is full size again.
+   */
+  function setPipMode(on) {
+    state.pip = !!on;
+    if (state.pip) {
+      hideGestureHuds();
+      if (state.blocker) state.blocker.style.display = "none";
+      if (state.controls) {
+        // visibility, not just opacity: a faded box would still swallow taps, and in a 180px
+        // window the two 56px hit areas are most of the video.
+        state.controls.style.opacity = "0";
+        state.controls.style.visibility = "hidden";
+        state.controls.style.pointerEvents = "none";
+      }
+      state.gesture = null;
+      return;
+    }
+    paintButtons();
+    if (state.controls) {
+      state.controls.style.visibility = "";
+      state.controls.style.pointerEvents = "";
+    }
+    if (state.locked) blocker().style.display = "block";
+    showControls();
+  }
+
+  function install() {
+    if (!isProviderHost(location.hostname)) return;
+    if (!state.installed) {
+      if (!document.body || !usable(video())) return;
+      state.installed = true;
+      controls();
+      showControls();
+      bindButton(state.lockBtn, function () { setLocked(!state.locked); });
+      bindButton(state.rotateBtn, function () { setOrientationLocked(!state.orientationLocked); });
+      window.addEventListener("touchstart", onDown, { capture: true, passive: true });
+      window.addEventListener("touchmove", onMove, { capture: true, passive: false });
+      window.addEventListener("touchend", onUp, { capture: true, passive: true });
+      window.addEventListener("touchcancel", onUp, { capture: true, passive: true });
+    }
+    watchPlayback();
+    reportPlayer();
+    if (state.pip && state.controls) {
+      // Kept off across re-renders: the small window must never grow the lock buttons back.
+      state.controls.style.opacity = "0";
+      state.controls.style.visibility = "hidden";
+      state.controls.style.pointerEvents = "none";
+    }
+    mountAll();
+    if (!state.diagnosed) {
+      state.diagnosed = true;
+      diag();
+    }
+  }
+
+  /*
+   * A frame that navigates away or unloads has to withdraw its report. Nothing else will:
+   * the bridge belongs to the WebView, so no callback runs on the way out.
+   */
+  ["pagehide", "unload"].forEach(function (name) {
+    window.addEventListener(name, function () {
+      var b = bridge();
+      if (b && b.setPlayerLoaded && reported.loaded === true) {
+        reported.loaded = false;
+        try { b.setPlayerLoaded(false, 0, 0); } catch (e) { /* old WebView */ }
+      }
+    });
+  });
+
+  // Both spellings: Chrome fires standard events, older WebViews the prefixed ones.
+  ["fullscreenchange", "webkitfullscreenchange"].forEach(function (name) {
+    document.addEventListener(name, function () {
+      // The new host swallows children, so re-attach after the browser has switched.
+      setTimeout(mountAll, 0);
+      setTimeout(mountAll, 200);
+      setTimeout(diag, 250);
+    });
+  });
+
+  window.addEventListener("message", function (e) {
+    if (!e || typeof e.data !== "string") return;
+    var message = e.data;
+
+    if (message === "__mv_pip" || message === "__mv_unpip") {
+      setPipMode(message === "__mv_pip");
+      return;
+    }
+
+    if (message !== "__mv_unlocked") return;
+    // Native unlocked (back key); do not echo back.
+    state.locked = false;
+    if (state.blocker) state.blocker.style.display = "none";
+    showControls();
+  });
+
+  setInterval(install, 800);
+  if (document.readyState !== "loading") install();
+})();
