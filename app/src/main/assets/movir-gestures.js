@@ -39,6 +39,8 @@
   // A swipe is recognised only after this much vertical travel, so taps and horizontal
   // seeks still reach the player untouched.
   var EDGE = 14;
+  // Share of the player's width that starts a swipe: the screen's outer fifth on each side.
+  var SIDE_BAND = 0.2;
   var TAP_SLOP = 12;
   var MIN_W = 160;
   var MIN_H = 90;
@@ -92,6 +94,7 @@
     rotateBtn: null,
     observer: null,
     styled: false,
+    chromeTimer: null,
     volHud: null,
     brightHud: null,
     hudTimer: 0,
@@ -398,13 +401,13 @@
     var st = document.createElement("style");
     st.id = "mv-style";
     st.textContent =
-      ".player.mv-locked .pl-chrome{opacity:1!important;transition:none!important;" +
-      "pointer-events:auto!important;z-index:2147483647!important}"
-      + ".player.mv-locked .pl-stage,.player.mv-locked .pl-chrome>*," +
+      // The chrome is not pinned: it fades on the player's own idle timer, padlock included.
+      // Only its touches are taken away, and only while it is on screen — mv-chrome-on is
+      // synced from the computed opacity, so a faded bar leaves no invisible padlock to hit.
+      ".player.mv-locked .pl-stage,.player.mv-locked .pl-chrome>*," +
       ".player.mv-locked .pl-err,.player.mv-locked .pl-next,.player.mv-locked .pl-toast," +
       ".player.mv-locked .pl-nextcd{pointer-events:none!important}"
-      + ".player.mv-locked .pl-top-actions,.player.mv-locked [data-mv]{" +
-      "pointer-events:auto!important}"
+      + ".player.mv-locked.mv-chrome-on [data-mv]{pointer-events:auto!important}"
       + "[data-mv]{padding:0!important}"
       + "[data-mv] svg{width:57%!important;height:57%!important;display:block}";
     document.head.appendChild(st);
@@ -553,6 +556,35 @@
   function applyLock() {
     var root = playerRoot();
     if (root && root.classList) root.classList.toggle("mv-locked", !!state.locked);
+    syncChrome();
+    // Poll only while locked: the fade is a CSS transition, so the opacity changes without an
+    // attribute to observe. 250 ms is well under the eye, and the timer stops with the lock.
+    if (state.locked) {
+      if (!state.chromeTimer) {
+        state.chromeTimer = setInterval(syncChrome, 250);
+      }
+    } else if (state.chromeTimer) {
+      clearInterval(state.chromeTimer);
+      state.chromeTimer = null;
+    }
+  }
+
+  /*
+   * Whether the player's chrome is actually on screen. The padlock is only operable while it
+   * is: the player fades its bar to opacity 0 and keeps it in the layout, and an invisible
+   * button that still takes taps would be a trap in the corner of a locked video.
+   */
+  function syncChrome() {
+    var root = playerRoot();
+    if (!root || !root.classList) return;
+    var chrome = root.querySelector(".pl-chrome");
+    var on = true;
+    if (chrome && window.getComputedStyle) {
+      var cs = getComputedStyle(chrome);
+      on = cs.display !== "none" && cs.visibility !== "hidden"
+        && parseFloat(cs.opacity || "1") > 0.05;
+    }
+    root.classList.toggle("mv-chrome-on", on);
   }
 
   function setLocked(locked) {
@@ -650,15 +682,20 @@
     if (!usable(v)) return;
     var r = v.getBoundingClientRect();
     var t = e.touches[0];
-    if (t.clientX < r.left || t.clientX > r.right ||
-        t.clientY < r.top || t.clientY > r.bottom) {
-      return;
-    }
+    if (t.clientY < r.top || t.clientY > r.bottom) return;
+    // The bands are the outer fifth on each side, not the two halves. The middle 60% is the
+    // video's own territory — captions, menus, the player's seek gesture — and a brightness
+    // change there would fight a scroll.
+    var band = r.width * SIDE_BAND;
+    var side = null;
+    if (t.clientX >= r.left && t.clientX <= r.left + band) side = "b";
+    else if (t.clientX >= r.right - band && t.clientX <= r.right) side = "v";
+    if (!side) return;
     state.gesture = {
       x: t.clientX,
       y: t.clientY,
-      // Right half is volume, left half is brightness.
-      side: t.clientX < (window.innerWidth / 2) ? "b" : "v",
+      // Left band is brightness, right band is volume.
+      side: side,
       span: Math.max(240, r.height),
       v0: volumeNow(),
       b0: brightnessNow(),

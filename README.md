@@ -583,10 +583,12 @@ the player's hit area, its icon size, its hover state, and its fade come with th
 two cannot drift out of place or outlive the chrome. A `MutationObserver` puts them back if the
 player rebuilds its bar, and if a run finds them already attached it does nothing.
 
-Locking puts one class on the player root: `.mv-locked` pins the chrome visible above
-everything, makes the stage and the chrome inert, and re-enables only the padlock. There is no
-transparent sheet to stack against, so the video stays visible underneath while its controls
-stop taking touches. Back releases it: the frame reports the lock to `PlayerBridge`, native
+Locking puts one class on the player root: `.mv-locked` makes the stage and the chrome inert
+and re-enables only the padlock. The chrome is *not* pinned: the player keeps fading it on its
+own idle timer, padlock included, and a tap brings it back. The padlock is only operable while
+the chrome is actually on screen — a class synced from the chrome's computed opacity — so a
+faded bar leaves no invisible button taking taps in the corner. There is no transparent sheet
+to stack against, so the video stays visible underneath while its controls stop taking touches. Back releases it: the frame reports the lock to `PlayerBridge`, native
 remembers it, and back broadcasts `__mv_unlocked` instead of navigating — a lock that back could
 not open would be a trap. The rotation button locks orientation only: both locks resolve to
 `SCREEN_ORIENTATION_LOCKED`, which freezes the current rotation rather than forcing landscape.
@@ -598,9 +600,12 @@ phone's own rotation lock is on; every other surface — the site, the floating 
 `onShowCustomView`/`exitFullscreen` re-apply the policy, because that is where the transition
 between the two happens.
 
-**Swipes.** Right half is volume (`STREAM_MUSIC`, the stream the hardware keys drive), left half
-is brightness (a per-window `screenBrightness` override, floored at 0.03 so the screen cannot be
-made unreadable; the system value is never modified). The HUD is a vertical bar with the icon
+**Swipes.** The outer fifth of the video on the right is volume (`STREAM_MUSIC`, the stream the
+hardware keys drive), the outer fifth on the left is brightness (a per-window `screenBrightness`
+override, floored at 0.03 so the screen cannot be made unreadable; the system value is never
+modified). The middle 60% is the video's own: captions, menus and the player's seek gesture, so
+scrolling a caption list never changes the volume. The bands are fractions of the player's own
+width, not of the window, so they stay at the edges in fullscreen and inline alike. The HUD is a vertical bar with the icon
 above and the percentage on the side facing the centre, scaled to the viewport so it is the same
 size relative to the video in fullscreen. Vertical swipes are only taken once they are clearly
 vertical — a mostly horizontal drag is the player's own seek gesture and is left alone, and
