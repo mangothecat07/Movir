@@ -600,6 +600,15 @@ phone's own rotation lock is on; every other surface — the site, the floating 
 `onShowCustomView`/`exitFullscreen` re-apply the policy, because that is where the transition
 between the two happens.
 
+**Episode buttons.** In fullscreen only, the same layer adds previous/next episode buttons at
+the start of the player's bottom-right row (`.pl-controls-right`, before Quality), in the same
+`pl-icon-btn` style. The provider iframe is cross-origin, so a tap posts `__mv_ep_prev` /
+`__mv_ep_next` to the watch page; the top-frame half clicks the site's own
+`#player-prev-ep-btn` / `#player-next-ep-btn`, which already run `APP.prevEpisode` /
+`APP.nextEpisode` (including season boundaries). The buttons are removed again as soon as the
+player leaves fullscreen, because the page already shows its own episode controls there and the
+inline row has no room for two more.
+
 **Swipes.** The outer fifth of the video on the right is volume (`STREAM_MUSIC`, the stream the
 hardware keys drive), the outer fifth on the left is brightness (a per-window `screenBrightness`
 override, floored at 0.03 so the screen cannot be made unreadable; the system value is never

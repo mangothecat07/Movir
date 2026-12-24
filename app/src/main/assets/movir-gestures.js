@@ -9,6 +9,7 @@
  *   - a vertical swipe on the left half changes the window brightness,
  *   - a lock button in the top-right corner locks the player,
  *   - an orientation button next to it freezes rotation only,
+ *   - in fullscreen, previous/next episode buttons join the provider's bottom-right row,
  *   - while fully locked, every touch except the lock itself is swallowed.
  *
  * Only frames that actually contain a video large enough to be the player install anything.
@@ -62,6 +63,12 @@
       + "Q213-175 272-138.5T401-87L296-192l56-56L588-12q-26 6-53.5 9T480 0Zm400-480q0-71-24-136"
       + "t-66.5-117Q747-785 688-821.5T559-873l105 105-56 56-236-236q26-6 53.5-9t54.5-3q99 0 186.5 37.5"
       + "t153 103q65.5 65.5 103 153T960-480h-80Z";
+  // The provider's own skip glyph (ic-play-next): an outlined triangle against a bar on a
+  // 24-unit grid. Mirrored it becomes previous; stroke 1.35 matches the two buttons above.
+  var EP_NEXT_PATH = "M5.5241 19.0621C4.85783 19.4721 4 18.9928 4 18.2104V5.78956C4 5.00724 "
+      + "4.85783 4.52789 5.5241 4.93791L15.6161 11.1483C16.2506 11.5388 16.2506 12.4612 "
+      + "15.6161 12.8517L5.5241 19.0621Z";
+  var EP_NEXT_BAR = "M20 4.5L20 19.5";
 
   /*
    * The player is always a provider iframe; the site's own pages are not players, and they do
@@ -92,6 +99,9 @@
     controls: null,
     lockBtn: null,
     rotateBtn: null,
+    prevBtn: null,
+    nextBtn: null,
+    episode: { present: false, prev: false, next: false },
     observer: null,
     styled: false,
     chromeTimer: null,
@@ -147,6 +157,10 @@
    * element is, so the nodes move into it. A <video> cannot host children; in that case the
    * overlays stay in the body and the player's own fullscreen UI is all the user sees.
    */
+  function isFullscreen() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
   function host() {
     var fs = document.fullscreenElement || document.webkitFullscreenElement;
     if (fs && fs.tagName !== "VIDEO") return fs;
@@ -324,7 +338,7 @@
     function release() {
       if (b.MovirRipple) b.MovirRipple.style.background = "rgba(0,0,0,0)";
       lastTouch = Date.now();
-      if (!moved && lastTouch - startedAt < 900) action();
+      if (!moved && !b.disabled && lastTouch - startedAt < 900) action();
     }
 
     b.addEventListener("touchstart", function (e) {
@@ -352,7 +366,7 @@
     b.addEventListener("click", function (e) {
       e.stopPropagation();
       e.preventDefault();
-      if (Date.now() - lastTouch > 500) action();
+      if (Date.now() - lastTouch > 500 && !b.disabled) action();
     });
   }
 
@@ -382,12 +396,29 @@
       || null;
   }
 
+  /*
+   * The provider's bottom-right control row (quality, subtitles, server, settings,
+   * fullscreen). The episode buttons are only ever put at the start of it while the player
+   * is fullscreen: that is where the site's own episode bar is no longer visible, and where
+   * the inline row has no room for two more buttons. The row's own `* + *` rule spaces them
+   * and `pl-icon-btn` gives them the same circular hit area as their neighbours.
+   */
+  function episodeHost() {
+    var root = playerRoot();
+    return root.querySelector(".pl-controls-right")
+      || root.querySelector("[data-controls-right]")
+      || null;
+  }
+
   function barButton(kind) {
     var b = document.createElement("button");
     b.className = "pl-icon-btn";
     b.type = "button";
     b.setAttribute("data-mv", kind);
-    b.setAttribute("aria-label", kind === "lock" ? "Lock player" : "Lock rotation");
+    b.setAttribute("aria-label",
+      kind === "lock" ? "Lock player"
+        : kind === "rotate" ? "Lock rotation"
+          : kind === "next" ? "Next episode" : "Previous episode");
     return b;
   }
 
@@ -407,16 +438,21 @@
       ".player.mv-locked .pl-stage,.player.mv-locked .pl-chrome>*," +
       ".player.mv-locked .pl-err,.player.mv-locked .pl-next,.player.mv-locked .pl-toast," +
       ".player.mv-locked .pl-nextcd{pointer-events:none!important}"
-      + ".player.mv-locked.mv-chrome-on [data-mv]{pointer-events:auto!important}"
+      + ".player.mv-locked.mv-chrome-on [data-mv=\"lock\"]{pointer-events:auto!important}"
       + "[data-mv]{padding:0!important}"
-      + "[data-mv] svg{width:57%!important;height:57%!important;display:block}";
+      + "[data-mv]:disabled{opacity:.3;cursor:not-allowed}"
+      + "[data-mv]:disabled:active{transform:none}"
+      + "[data-mv] svg{width:57%!important;height:57%!important;display:block}"
+      // Match the provider's own bottom-row icons, which are 2.5rem in a 5rem button.
+      + "[data-mv=\"prev\"] svg,[data-mv=\"next\"] svg{width:50%!important;height:50%!important}";
     document.head.appendChild(st);
     state.styled = true;
   }
 
   function injectControls() {
     var hostEl = actionsHost();
-    if (!hostEl) return false;
+    var epHost = episodeHost();
+    if (!hostEl && !epHost) return false;
     playerStyle();
     if (!state.rotateBtn) {
       state.rotateBtn = barButton("rotate");
@@ -426,8 +462,35 @@
     }
     // The player re-renders its chrome on seek, track change and resize; the buttons are
     // moved back if that happened, and only then.
-    if (state.rotateBtn.parentNode !== hostEl) hostEl.appendChild(state.rotateBtn);
-    if (state.lockBtn.parentNode !== hostEl) hostEl.appendChild(state.lockBtn);
+    if (hostEl) {
+      if (state.rotateBtn.parentNode !== hostEl) hostEl.appendChild(state.rotateBtn);
+      if (state.lockBtn.parentNode !== hostEl) hostEl.appendChild(state.lockBtn);
+    }
+    if (isFullscreen() && epHost) {
+      if (!state.prevBtn) {
+        state.prevBtn = barButton("prev");
+        state.nextBtn = barButton("next");
+        state.prevBtn.innerHTML = episodeSvg("prev");
+        state.nextBtn.innerHTML = episodeSvg("next");
+        bindButton(state.prevBtn, function () { stepEpisode("prev"); });
+        bindButton(state.nextBtn, function () { stepEpisode("next"); });
+      }
+      var placed = state.prevBtn.parentNode === epHost
+        && state.nextBtn.parentNode === epHost
+        && epHost.firstElementChild === state.prevBtn
+        && state.prevBtn.nextElementSibling === state.nextBtn;
+      if (!placed) {
+        epHost.insertBefore(state.nextBtn, epHost.firstChild);
+        epHost.insertBefore(state.prevBtn, state.nextBtn);
+      }
+    } else {
+      if (state.prevBtn && state.prevBtn.parentNode) {
+        state.prevBtn.parentNode.removeChild(state.prevBtn);
+      }
+      if (state.nextBtn && state.nextBtn.parentNode) {
+        state.nextBtn.parentNode.removeChild(state.nextBtn);
+      }
+    }
     paintButtons();
     return true;
   }
@@ -466,6 +529,18 @@
       + 'style="pointer-events:none;display:block">' + body + "</svg>";
   }
 
+  /*
+   * The provider's skip glyph, mirrored for previous. Same 24-unit grid and round caps as the
+   * player's own icons, with the same 1.35 stroke as the lock and rotation glyphs.
+   */
+  function episodeSvg(dir) {
+    var glyph = '<path d="' + EP_NEXT_PATH + '"/><path d="' + EP_NEXT_BAR + '"/>';
+    if (dir === "prev") glyph = '<g transform="translate(24 0) scale(-1 1)">' + glyph + "</g>";
+    return '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" '
+      + 'stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" '
+      + 'style="pointer-events:none;display:block">' + glyph + "</svg>";
+  }
+
   var painted = { lock: null, rotate: null };
 
   function paintButtons() {
@@ -482,6 +557,26 @@
     // neither, because there every tap opens the system menu.
     state.rotateBtn.style.display = (state.locked || state.pip) ? "none" : "";
     state.lockBtn.style.display = state.pip ? "none" : "";
+    if (state.prevBtn && state.nextBtn) {
+      var ep = state.episode;
+      var showEp = ep.present && !state.pip;
+      state.prevBtn.style.display = showEp ? "" : "none";
+      state.nextBtn.style.display = showEp ? "" : "none";
+      state.prevBtn.disabled = !ep.prev;
+      state.nextBtn.disabled = !ep.next;
+    }
+  }
+
+  /*
+   * The watch page owns the episode logic. The frame cannot touch it, so it posts to the
+   * parent; the top-document half of this script clicks the site's own previous/next button.
+   */
+  function stepEpisode(dir) {
+    if (window.parent === window) return;
+    if (dir === "prev" ? !state.episode.prev : !state.episode.next) return;
+    try {
+      window.parent.postMessage(dir === "next" ? "__mv_ep_next" : "__mv_ep_prev", "*");
+    } catch (e) { /* ignore */ }
   }
 
   /*
@@ -749,6 +844,7 @@
     var b = bridge();
     if (!b || !b.setPlayerRect) return;
     var found = null;
+    var foundFrame = null;
     var frames = document.getElementsByTagName("iframe");
     for (var i = 0; i < frames.length; i++) {
       var src = frames[i].src || "";
@@ -758,6 +854,7 @@
       // Ignore thumbnails and stubs: a real player fills a band of the viewport.
       if (r.width < 80 || r.height < 45) continue;
       found = { x: r.left, y: r.top, w: r.width, h: r.height };
+      foundFrame = frames[i];
       break;
     }
     if (found) {
@@ -766,11 +863,41 @@
         b.setPlayerRect(found.x, found.y, found.w, found.h,
           window.innerWidth, window.innerHeight);
       } catch (e) { /* old WebView */ }
+      if (foundFrame && foundFrame.contentWindow) {
+        try {
+          foundFrame.contentWindow.postMessage(episodeStateMessage(), "*");
+        } catch (e) { /* old WebView */ }
+      }
       return;
     }
     // Two misses before withdrawing: a route change takes the frame away for a moment.
     if (++rectMisses < 2) return;
     try { b.clearPlayerRect(); } catch (e) { /* old WebView */ }
+  }
+
+  /*
+   * The site's own previous/next episode buttons live outside the player. Tapping them runs
+   * APP.prevEpisode / APP.nextEpisode, which already handle season boundaries, the route
+   * and the announced disabled state. Clicking that button is the whole implementation; the
+   * player frame only asks for it over postMessage.
+   */
+  function siteEpisodeButton(dir) {
+    return document.getElementById(dir === "next" ? "player-next-ep-btn" : "player-prev-ep-btn");
+  }
+
+  function clickSiteEpisodeButton(dir) {
+    var btn = siteEpisodeButton(dir);
+    if (!btn || btn.disabled) return;
+    try { btn.click(); } catch (e) { /* ignore */ }
+  }
+
+  // "present, prev enabled, next enabled" — present is 0 on movie pages, where the site
+  // renders no episode bar at all.
+  function episodeStateMessage() {
+    var p = siteEpisodeButton("prev");
+    var n = siteEpisodeButton("next");
+    if (!p && !n) return "__mv_ep_state:000";
+    return "__mv_ep_state:1" + ((p && !p.disabled) ? "1" : "0") + ((n && !n.disabled) ? "1" : "0");
   }
 
   setInterval(reportPlayerRect, 400);
@@ -873,6 +1000,14 @@
       setTimeout(mountAll, 0);
       setTimeout(mountAll, 200);
       setTimeout(diag, 250);
+      // Episode buttons are part of the fullscreen player only.
+      setTimeout(injectControls, 0);
+      setTimeout(injectControls, 200);
+      // The provider re-runs its own overflow hiding on resize. Nudge it once after the row
+      // gains or loses our two buttons, so its quality/subtitle buttons come back inline.
+      setTimeout(function () {
+        try { window.dispatchEvent(new Event("resize")); } catch (e) { /* old WebView */ }
+      }, 60);
     });
   });
 
@@ -882,6 +1017,20 @@
 
     if (message === "__mv_pip" || message === "__mv_unpip") {
       setPipMode(message === "__mv_pip");
+      return;
+    }
+
+    if (message.indexOf("__mv_ep_state:") === 0) {
+      var bits = message.substring("__mv_ep_state:".length);
+      state.episode.present = bits.charAt(0) === "1";
+      state.episode.prev = bits.charAt(1) === "1";
+      state.episode.next = bits.charAt(2) === "1";
+      paintButtons();
+      return;
+    }
+
+    if (window.top === window && (message === "__mv_ep_prev" || message === "__mv_ep_next")) {
+      clickSiteEpisodeButton(message === "__mv_ep_next" ? "next" : "prev");
       return;
     }
 
