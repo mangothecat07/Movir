@@ -900,6 +900,53 @@
     return "__mv_ep_state:1" + ((p && !p.disabled) ? "1" : "0") + ((n && !n.disabled) ? "1" : "0");
   }
 
+  /*
+   * The site saves watch progress in localStorage ("movir_history") and shows it on its
+   * Resume buttons, but the default bang (bingeapi.st) embed ignores resumeSec in its URL
+   * and the page only sends its postMessage seek when the saved server differs from the
+   * current one. Watching and resuming on bang therefore starts at 0:00 unless the provider's
+   * own bb:resume cache happens to hold the position. Seed the page's existing
+   * pendingResumeSeek from getPlaybackProgress right after each renderEmbedPlayer(), so its
+   * own maybeCrossServerSeek() seek command fires for same-server resumes too.
+   */
+  function applySavedResume() {
+    if (window.top !== window) return;
+    var app = window.APP;
+    if (!app || app.__isEarlyBootProxy) return;
+    if (app.watchParty && app.watchParty.active) return;
+    var sess = app._embedSyncSession;
+    if (!sess || (sess.serverId !== "bang" && sess.serverId !== "prime")) return;
+    if (sess.pendingResumeSeek >= 10) return;
+    var movie = app.state && app.state.selectedMovie;
+    if (!movie || !app.storage || !app.storage.getPlaybackProgress) return;
+    var player = app.state.player || {};
+    try {
+      var saved = app.storage.getPlaybackProgress(movie,
+        player.selectedSeason, player.selectedEpisode);
+      if (saved && saved.time >= 10 && saved.time <= 86400) {
+        sess.pendingResumeSeek = saved.time;
+      }
+    } catch (e) { /* never break the page for a resume hint */ }
+  }
+
+  function patchResume() {
+    if (window.top !== window) return;
+    var app = window.APP;
+    if (!app || app.__isEarlyBootProxy || app.__mvResumePatched) return;
+    if (typeof app.renderEmbedPlayer !== "function") return;
+    app.__mvResumePatched = true;
+    var original = app.renderEmbedPlayer;
+    app.renderEmbedPlayer = function () {
+      var result = original.apply(this, arguments);
+      applySavedResume();
+      return result;
+    };
+    applySavedResume();
+  }
+
+  setInterval(patchResume, 150);
+  if (document.readyState !== "loading") patchResume();
+
   setInterval(reportPlayerRect, 400);
   if (document.readyState !== "loading") reportPlayerRect();
 
