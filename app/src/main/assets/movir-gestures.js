@@ -908,7 +908,42 @@
    * own bb:resume cache happens to hold the position. Seed the page's existing
    * pendingResumeSeek from getPlaybackProgress right after each renderEmbedPlayer(), so its
    * own maybeCrossServerSeek() seek command fires for same-server resumes too.
+   *
+   * pendingResumeSeek belongs to _embedSyncSession, which survives an internal embed episode
+   * change (syncEpisodeFromEmbed). Tag it with the episode it was read for, require the iframe
+   * URL to match that episode, and drop it as soon as the active episode changes — otherwise a
+   * pending seek from one episode would fire on an unwatched next one.
    */
+  function resumeEpisodeKey(app) {
+    if (!app || !app.state) return "";
+    var movie = app.state.selectedMovie || {};
+    var player = app.state.player || {};
+    if (String(movie.type || "").toUpperCase() === "TV") {
+      return "tv:" + movie.id + ":" + (Number(player.selectedSeason) || 1)
+        + ":" + (Number(player.selectedEpisode) || 1);
+    }
+    return "movie:" + movie.id;
+  }
+
+  function iframeMatchesResumeKey(app, key) {
+    var iframe = document.getElementById("embed-iframe");
+    if (!iframe) return false;
+    var src = iframe.getAttribute("src") || iframe.src || "";
+    if (key.indexOf("tv:") === 0) {
+      var parts = key.split(":");
+      return src.indexOf("/tv/" + parts[1] + "/" + parts[2] + "/" + parts[3]) >= 0;
+    }
+    return src.indexOf("/movie/" + key.slice(6)) >= 0;
+  }
+
+  function clearStaleResume(app) {
+    var sess = app && app._embedSyncSession;
+    if (sess && sess.__mvResumeKey && resumeEpisodeKey(app) !== sess.__mvResumeKey) {
+      sess.pendingResumeSeek = 0;
+      sess.__mvResumeKey = "";
+    }
+  }
+
   function applySavedResume() {
     if (window.top !== window) return;
     var app = window.APP;
@@ -916,7 +951,13 @@
     if (app.watchParty && app.watchParty.active) return;
     var sess = app._embedSyncSession;
     if (!sess || (sess.serverId !== "bang" && sess.serverId !== "prime")) return;
-    if (sess.pendingResumeSeek >= 10) return;
+    var key = resumeEpisodeKey(app);
+    if (!key || !iframeMatchesResumeKey(app, key)) return;
+    clearStaleResume(app);
+    if (sess.pendingResumeSeek >= 10) {
+      sess.__mvResumeKey = key;
+      return;
+    }
     var movie = app.state && app.state.selectedMovie;
     if (!movie || !app.storage || !app.storage.getPlaybackProgress) return;
     var player = app.state.player || {};
@@ -925,6 +966,7 @@
         player.selectedSeason, player.selectedEpisode);
       if (saved && saved.time >= 10 && saved.time <= 86400) {
         sess.pendingResumeSeek = saved.time;
+        sess.__mvResumeKey = key;
       }
     } catch (e) { /* never break the page for a resume hint */ }
   }
@@ -937,10 +979,30 @@
     app.__mvResumePatched = true;
     var original = app.renderEmbedPlayer;
     app.renderEmbedPlayer = function () {
+      // A new player session starts with no claim on the previous episode's seek.
+      if (app._embedSyncSession) {
+        app._embedSyncSession.pendingResumeSeek = 0;
+        app._embedSyncSession.__mvResumeKey = "";
+      }
       var result = original.apply(this, arguments);
       applySavedResume();
       return result;
     };
+    if (typeof app.syncEpisodeFromEmbed === "function") {
+      var originalSync = app.syncEpisodeFromEmbed;
+      app.syncEpisodeFromEmbed = function () {
+        var result = originalSync.apply(this, arguments);
+        clearStaleResume(app);
+        return result;
+      };
+    }
+    if (typeof app.handleEmbedPostMessage === "function") {
+      var originalMessage = app.handleEmbedPostMessage;
+      app.handleEmbedPostMessage = function () {
+        clearStaleResume(app);
+        return originalMessage.apply(this, arguments);
+      };
+    }
     applySavedResume();
   }
 
